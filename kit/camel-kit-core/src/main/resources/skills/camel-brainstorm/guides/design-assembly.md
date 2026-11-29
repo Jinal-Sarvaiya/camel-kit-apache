@@ -216,6 +216,12 @@ it. If the user identified no exclusions, write
 - **Constraints:** [Technical constraints that influenced this choice]
 - Trigger: [description]
 - Endpoint options: [key options from MCP catalog]
+- **Interface Contract:** [from flow.contracts.source]
+  - Status: [existing / pending / designed / not-applicable]
+  - [If existing] Artifact: [file path, URL, or inline excerpt/reference]; Type: [OpenAPI/AsyncAPI/WSDL/JSON Schema/XSD/other]; Constraints: [compatibility requirements]
+  - [If pending] **Dependency:** Source contract must be provided before execution. Field-level design decisions remain open.
+  - [If designed] Proposed [contract-type] definition (see Appendix or inline below for the proposed schema awaiting approval)
+  - [If not-applicable] No formal contract required
 
 **Rationale examples (good):**
 - "Chose `camel-kafka` over `camel-jms` because the source system is Kafka and direct consumption avoids message format translation overhead."
@@ -240,13 +246,49 @@ it. If the user identified no exclusions, write
 - Groovy sections include `Transformation Engine: Groovy (inline)` and `Format Pair`; XSLT sections include the
   selected XSLT pattern/approach and structural mapping columns.
 
-**Sink:**
+**Conditional Routing:** (if applicable — use this instead of single Sink when Question 8a identified multiple routing targets)
+- **Routing Logic:** [from flow.routing]
+  - Branch 1: [condition] → [destination-name]
+    - System: [name]
+    - Component: `[camel-component]` (MCP-verified)
+    - Action: [description]
+    - Endpoint options: [key options]
+    - **Interface Contract:** [from flow.routing.conditions[0].contract]
+      - Status: [existing / pending / designed / not-applicable]
+      - [If existing] Artifact: [file path, URL, or inline excerpt/reference]; Type: [OpenAPI/AsyncAPI/WSDL/JSON Schema/XSD/other]; Constraints: [compatibility requirements]
+      - [If pending] **Dependency:** Destination contract must be provided before execution. Field-level design decisions remain open.
+      - [If designed] Proposed [contract-type] definition (see Appendix or inline below for the proposed schema awaiting approval)
+      - [If not-applicable] No formal contract required
+  - Branch 2: [condition] → [destination-name]
+    - System: [name]
+    - Component: `[camel-component]` (MCP-verified)
+    - Action: [description]
+    - Endpoint options: [key options]
+    - **Interface Contract:** [from flow.routing.conditions[1].contract]
+      - Status: [existing / pending / designed / not-applicable]
+      - [If existing] Artifact: [file path, URL, or inline excerpt/reference]; Type: [OpenAPI/AsyncAPI/WSDL/JSON Schema/XSD/other]; Constraints: [compatibility requirements]
+      - [If pending] **Dependency:** Destination contract must be provided before execution. Field-level design decisions remain open.
+      - [If designed] Proposed [contract-type] definition (see Appendix or inline below for the proposed schema awaiting approval)
+      - [If not-applicable] No formal contract required
+  - [Repeat for each routing branch]
+  - Default: [destination-name or "none"]
+    - [Same structure as branches above, if applicable]
+
+Each branch's contract status is recorded separately. For example, Branch 1 may have an existing OpenAPI reference while Branch 2 has a pending schema dependency. The approved design preserves both statuses.
+
+**Sink:** (use only for single-destination flows — omit when Conditional Routing is present)
 - System: [name]
 - Component: `[camel-component]` (MCP-verified)
 - **Rationale:** [Why this component was chosen over alternatives]
 - **Constraints:** [Technical constraints that influenced this choice]
 - Action: [description]
 - Endpoint options: [key options from MCP catalog]
+- **Interface Contract:** [from flow.contracts.destination]
+  - Status: [existing / pending / designed / not-applicable]
+  - [If existing] Artifact: [file path, URL, or inline excerpt/reference]; Type: [OpenAPI/AsyncAPI/WSDL/JSON Schema/XSD/other]; Constraints: [compatibility requirements]
+  - [If pending] **Dependency:** Destination contract must be provided before execution. Field-level design decisions remain open.
+  - [If designed] Proposed [contract-type] definition (see Appendix or inline below for the proposed schema awaiting approval)
+  - [If not-applicable] No formal contract required
 
 **Error Handling:**
 - Strategy: [DLQ / Retry+DLQ / Log+Continue / Stop]
@@ -459,6 +501,31 @@ Fix any issues inline.
    project.springBootVersion=[resolved Spring Boot framework version]
    ```
 3. Copy `templates/constitution.md` to `docs/constitution.md` if it doesn't exist
+
+## Collect Deferred Mappings for Designed Contracts
+
+**Before presenting the design for approval**, check if any field mappings were deferred because contracts had status "designed" without artifacts:
+
+1. Review the interview record for any deferred mappings with reason: "depends on [source/destination] contract design approval"
+2. For each deferred mapping:
+   - **Recheck that BOTH endpoints are now ready** using Q7a's readiness rule:
+     - Proceed if BOTH source and destination allow mapping (status "existing" with artifact, "designed" with artifact, or "not-applicable")
+     - Keep the mapping deferred if EITHER endpoint still requires deferral (status "pending" or "designed" without artifact yet)
+   - For mappings where both endpoints are now ready:
+     - The proposed contract is now in the design spec (Section 3 flow designs)
+     - Load `camel-design/guides/datamapper-interview.md` with the proposed contract as the artifact
+     - Collect the field mapping against the proposed schema
+     - Insert the completed mapping into the design spec before approval
+   - For mappings still deferred (e.g., pending source, designed destination):
+     - Leave the mapping deferred and note the remaining dependency in the spec
+
+This ensures:
+- User approves both the proposed contract AND the mapping that uses it
+- Mappings with unresolved dependencies remain deferred until all contracts are available
+- Implementation has the complete canonical mapping section for resolved mappings
+- No transformations are lost due to missing mapping sections
+
+If no mappings were deferred for designed contracts, skip this step and proceed to present the spec.
 
 Present the spec to the user:
 

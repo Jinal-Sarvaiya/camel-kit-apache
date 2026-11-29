@@ -1,6 +1,6 @@
 ---
 name: camel-verify
-description: Build, test, diagnose, and fix a Camel application iteratively.
+description: Internal runtime verification for camel-execute. Builds and tests the generated integration and reports the result to Execute.
 user_invocable: false
 ---
 
@@ -9,7 +9,7 @@ user_invocable: false
 Runtime verification feedback loop. Builds, tests, diagnoses, fixes, and retries in a structured 3-phase loop:
 
 1. **Build / Startup Smoke Verification** — compile Spring Boot or Quarkus projects; for Camel Main, run the startup smoke test instead
-2. **Test Verification** — run Citrus integration tests via `camel test run`, classify and fix test failures
+2. **Test Verification** — run Citrus integration tests via the shared version-matched test runner, classify and fix test failures
 3. **Report** — structured summary of all phases, fixes applied, and issues found
 
 Maven compilation and Citrus testing retry up to 15 times; Camel Main startup retries up to 6 times, and persistent error classes can promote earlier. Report generation does not retry. Error classification routes fixes to existing skills (`camel-validate`, `camel-implement`, `camel-test`, or self-repair), while persistent architectural failures trigger automatic re-planning via `camel-execute/guides/re-plan-loop.md`. Graceful degradation applies when required tools are unavailable.
@@ -17,7 +17,8 @@ Maven compilation and Citrus testing retry up to 15 times; Camel Main startup re
 ## Invocation
 
 - **Internal only** — run by `camel-execute` after all implementation tasks, in an isolated subagent where supported or inline otherwise
-- This skill is NOT user-invocable. It runs as part of the execute phase, not as a standalone pipeline stage.
+- For the Execute Step 3.5 assignment to verify the completed implementation and return its report, run the loop with the supplied project configuration.
+- For a standalone troubleshooting request, direct the user to `/camel-debug` and leave the verification loop idle.
 
 ## Prerequisites
 

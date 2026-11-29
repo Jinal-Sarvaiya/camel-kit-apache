@@ -160,7 +160,7 @@ class DoctorServiceTest {
     void bob2DoctorDetectsHiddenPublicSkillsUntilRegeneration() throws Exception {
         createHealthyWorkspace(tempDir, "bob2");
         List<String> hiddenSkills = List.of("camel-brainstorm", "camel-migrate", "camel-plan", "camel-execute",
-                "camel-validate", "camel-ship", "camel-knowledge", "camel-debug");
+                "camel-validate", "camel-ship", "camel-knowledge", "camel-debug", "camel-citrus", "camel-prototype");
         for (String name : hiddenSkills) {
             Path skill = tempDir.resolve(".bob/skills/" + name + "/SKILL.md");
             Files.writeString(skill, Files.readString(skill)
@@ -553,7 +553,7 @@ class DoctorServiceTest {
                     "camel_*": "ask",
                     "camel-knowledge_*": "ask",
                     "citrus_*": "ask",
-                    "camel-knowledge_camel_docs_search": "allow"
+                    "camel-knowledge_future_tool": "allow"
                   },
                   "mcp": {
                     "camel": {"type": "local"},
@@ -568,6 +568,82 @@ class DoctorServiceTest {
         assertTrue(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
                 "OpenCode permission namespace 'camel-knowledge_*' must end with a namespace-wide 'ask' rule",
                 "permission prompts"));
+    }
+
+    @Test
+    void doctorIdentifiesExplicitToolDenialCorrectly() throws Exception {
+        createHealthyWorkspace(tempDir, OPENCODE);
+
+        // Test scalar denial: "deny"
+        writeMcpConfig(tempDir, OPENCODE, """
+                {
+                  "permission": {
+                    "camel_*": "ask",
+                    "camel-knowledge_*": "ask",
+                    "camel_camel_catalog_components": "deny"
+                  },
+                  "mcp": {
+                    "camel": {"type": "local"},
+                    "camel-knowledge": {"type": "local"}
+                  }
+                }
+                """);
+
+        DoctorResult result = new DoctorService().inspect(new DoctorRequest(tempDir));
+
+        assertTrue(result.hasFailures(), result.findings().toString());
+        assertTrue(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
+                "OpenCode tool 'camel_camel_catalog_components' is explicitly denied",
+                "Remove the denial"));
+        assertFalse(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
+                "must end with a namespace-wide 'ask' rule", null),
+                "Should not suggest adding namespace-wide ask rule for explicit denial");
+
+        // Test object-valued denial: {"*": "deny"}
+        writeMcpConfig(tempDir, OPENCODE, """
+                {
+                  "permission": {
+                    "camel_*": "ask",
+                    "camel-knowledge_*": "ask",
+                    "camel_camel_catalog_component_doc": {"*": "deny"}
+                  },
+                  "mcp": {
+                    "camel": {"type": "local"},
+                    "camel-knowledge": {"type": "local"}
+                  }
+                }
+                """);
+
+        result = new DoctorService().inspect(new DoctorRequest(tempDir));
+
+        assertTrue(result.hasFailures(), result.findings().toString());
+        assertTrue(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
+                "OpenCode tool 'camel_camel_catalog_component_doc' is explicitly denied",
+                "Remove the denial"));
+        assertFalse(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
+                "must end with a namespace-wide 'ask' rule", null),
+                "Should not suggest adding namespace-wide ask rule for object-valued explicit denial");
+    }
+
+    @Test
+    void doctorNamesASingleDeniedToolInACompleteGeneratedConfig() throws Exception {
+        createHealthyWorkspaceWithCitrus(tempDir, OPENCODE);
+        Path mcpFile = tempDir.resolve(AgentRegistry.get(OPENCODE).mcpConfigPath());
+        ObjectNode config = (ObjectNode) MAPPER.readTree(Files.readString(mcpFile));
+        ((ObjectNode) config.path("permission")).put("citrus_citrus_docs_index", "deny");
+        Files.writeString(mcpFile, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(config));
+
+        DoctorResult result = new DoctorService().inspect(new DoctorRequest(tempDir));
+
+        assertTrue(result.hasFailures(), result.findings().toString());
+        assertTrue(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
+                "OpenCode tool 'citrus_citrus_docs_index' is explicitly denied", "Remove the denial"),
+                result.findings().toString());
+        assertFalse(hasFinding(result, DoctorFinding.Status.FAIL, "mcp",
+                "must end with a namespace-wide 'ask' rule", null), result.findings().toString());
+        assertEquals(1, result.findings().stream()
+                .filter(finding -> finding.status() == DoctorFinding.Status.FAIL).count(),
+                result.findings().toString());
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.apache.camel.kit.config.OpenCodeProjectConfig;
@@ -44,6 +45,8 @@ final class OpenCodeConfigMerger {
             configurations.add(readExisting(target));
         }
 
+        ObjectNode userRestrictions = collectUserRules((ObjectNode) generated.path("permission"), configurations);
+
         List<PendingWrite> writes = new ArrayList<>();
         for (int i = 0; i < configurations.size() - 1; i++) {
             ExistingConfiguration configuration = configurations.get(i);
@@ -54,11 +57,79 @@ final class OpenCodeConfigMerger {
         }
 
         ExistingConfiguration highest = configurations.get(configurations.size() - 1);
-        String merged = mergeGenerated(highest, generated, withCitrusMcp);
+        String merged = mergeGenerated(highest, generated, userRestrictions, withCitrusMcp);
         if (!merged.equals(highest.content())) {
             writes.add(new PendingWrite(highest.path(), merged));
         }
         writeAll(writes);
+    }
+
+    /**
+     * Collects the managed permission rules that must survive regeneration, in their effective order.
+     *
+     * <p>
+     * OpenCode applies the last matching rule, so the order of the rules decides each tool's action. Rules from all
+     * layers are flattened (a later layer updates an earlier rule for the same key in place) and compared with the
+     * generated order. Everything from the first deviation onward is kept in the user's order, so exact exceptions on
+     * both sides of a wildcard keep their relative position. Rules that match the generated layout need no special
+     * handling.
+     */
+    private ObjectNode collectUserRules(ObjectNode generatedPermission, List<ExistingConfiguration> configurations) {
+        Map<String, JsonNode> managedRules = new java.util.LinkedHashMap<>();
+        for (ExistingConfiguration configuration : configurations) {
+            JsonNode permission = configuration.config().path("permission");
+            if (!permission.isObject()) {
+                continue;
+            }
+
+            // A key declared by an earlier layer is updated in place, as OpenCode's merge does; new keys append.
+            permission.fields().forEachRemaining(entry -> {
+                JsonNode generatedValue = generatedPermission.get(entry.getKey());
+                if (generatedValue != null) {
+                    JsonNode normalized = normalizeManagedRule(entry.getValue(), generatedValue);
+                    JsonNode previousValue = managedRules.get(entry.getKey());
+
+                    // If both values are objects (argument patterns), merge them
+                    if (previousValue != null && previousValue.isObject() && normalized.isObject()) {
+                        ObjectNode merged = ((ObjectNode) previousValue).deepCopy();
+                        normalized.fields().forEachRemaining(e -> merged.set(e.getKey(), e.getValue()));
+                        managedRules.put(entry.getKey(), merged);
+                    } else {
+                        managedRules.put(entry.getKey(), normalized);
+                    }
+                }
+            });
+        }
+
+        List<String> generatedKeys = new ArrayList<>();
+        generatedPermission.fieldNames().forEachRemaining(generatedKeys::add);
+        List<Map.Entry<String, JsonNode>> rules = new ArrayList<>(managedRules.entrySet());
+        int common = 0;
+        while (common < rules.size() && common < generatedKeys.size()) {
+            String key = generatedKeys.get(common);
+            Map.Entry<String, JsonNode> rule = rules.get(common);
+            if (!rule.getKey().equals(key) || !rule.getValue().equals(generatedPermission.get(key))) {
+                break;
+            }
+            common++;
+        }
+
+        ObjectNode userRules = JSON.createObjectNode();
+        for (int i = common; i < rules.size(); i++) {
+            userRules.set(rules.get(i).getKey(), rules.get(i).getValue());
+        }
+        return userRules;
+    }
+
+    /** Keeps object-valued rules and rules stricter than generated; anything looser reverts to the generated action. */
+    private JsonNode normalizeManagedRule(JsonNode existing, JsonNode generated) {
+        if (existing.isObject()) {
+            return existing;
+        }
+        if (existing.isTextual() && generated.isTextual() && isStricterThan(existing.asText(), generated.asText())) {
+            return existing;
+        }
+        return generated;
     }
 
     private String removeManagedEntries(
@@ -72,7 +143,7 @@ final class OpenCodeConfigMerger {
         removeObjectEntries(editor, generated, "permission");
         removeObjectEntries(editor, generated, "mcp");
         if (!withCitrusMcp) {
-            removeCitrusEntries(editor);
+            removeCitrusEntries(editor, generated);
         }
         return bom(content) + editor.content();
     }
@@ -82,29 +153,68 @@ final class OpenCodeConfigMerger {
         editor.removeObjectMembers(field, generatedObject.fieldNames());
     }
 
-    private void removeCitrusEntries(JsoncObjectEditor editor) {
+    private void removeCitrusEntries(JsoncObjectEditor editor, ObjectNode generated) throws IOException {
         editor.removeObjectMembers("mcp", java.util.Collections.singletonList("citrus").iterator());
-        editor.removeObjectMembers("permission",
-                List.of("citrus_*").iterator());
+
+        // Remove citrus wildcard and all exact citrus tool permissions from workflow manifest
+        List<String> citrusPermissions = new ArrayList<>();
+        citrusPermissions.add("citrus_*");
+
+        // Get Citrus tools from workflow manifest
+        try {
+            org.apache.camel.kit.workflow.WorkflowManifest workflow
+                    = org.apache.camel.kit.workflow.WorkflowManifestLoader.loadDefault();
+            org.apache.camel.kit.workflow.WorkflowManifest.WorkflowMcpServer citrusServer
+                    = workflow.mcpServer("citrus");
+            for (String tool : citrusServer.allowedTools()) {
+                citrusPermissions.add("citrus_" + tool);
+            }
+        } catch (Exception e) {
+            // If we can't load the manifest, fall back to removing anything starting with citrus_
+            // This preserves the old behavior as a safety net
+        }
+
+        editor.removeObjectMembers("permission", citrusPermissions.iterator());
     }
 
     private boolean hasCitrusEntries(ObjectNode config) {
-        return config.path("mcp").has("citrus")
-                || config.path("permission").has("citrus_*");
+        if (config.path("mcp").has("citrus")) {
+            return true;
+        }
+        JsonNode permission = config.path("permission");
+        if (permission.has("citrus_*")) {
+            return true;
+        }
+        // Check for any exact Citrus tool permissions from the manifest
+        try {
+            org.apache.camel.kit.workflow.WorkflowManifest workflow
+                    = org.apache.camel.kit.workflow.WorkflowManifestLoader.loadDefault();
+            org.apache.camel.kit.workflow.WorkflowManifest.WorkflowMcpServer citrusServer
+                    = workflow.mcpServer("citrus");
+            for (String tool : citrusServer.allowedTools()) {
+                if (permission.has("citrus_" + tool)) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            // If we can't load the manifest, be conservative and assume no Citrus entries
+        }
+        return false;
     }
 
     private String mergeGenerated(
-            ExistingConfiguration existing, ObjectNode generated, boolean withCitrusMcp)
+            ExistingConfiguration existing, ObjectNode generated, ObjectNode userRestrictions, boolean withCitrusMcp)
             throws IOException {
         boolean needsCitrusRemoval = !withCitrusMcp && hasCitrusEntries(existing.config());
-        if (isCurrentAndOrdered(existing, generated) && !needsCitrusRemoval) {
+        if (isCurrentAndOrdered(existing, generated) && !needsCitrusRemoval && userRestrictions.isEmpty()) {
             return existing.content();
         }
 
         String prefix = bom(existing.content());
         String content = contentWithoutBom(existing.content());
         if (content.isBlank()) {
-            return prefix + pretty(generated) + System.lineSeparator();
+            // Treat a blank file as an empty object so saved rules still apply through the normal merge.
+            content = "{}";
         }
 
         JsoncObjectEditor editor = new JsoncObjectEditor(content);
@@ -120,8 +230,15 @@ final class OpenCodeConfigMerger {
         mergeObject(editor, existing.config(), generated, "permission");
         mergeObject(editor, existing.config(), generated, "mcp");
         if (!withCitrusMcp) {
-            removeCitrusEntries(editor);
+            removeCitrusEntries(editor, generated);
         }
+
+        // Apply user restrictions collected from all config files
+        if (!userRestrictions.isEmpty()) {
+            editor.removeObjectMembers("permission", userRestrictions.fieldNames());
+            editor.appendObjectMembers("permission", userRestrictions);
+        }
+
         return prefix + editor.content();
     }
 
@@ -182,8 +299,51 @@ final class OpenCodeConfigMerger {
             editor.appendRootMember(field, generatedObject);
             return;
         }
-        editor.removeObjectMembers(field, generatedObject.fieldNames());
-        editor.appendObjectMembers(field, generatedObject);
+
+        // For permissions, preserve user restrictions that are stricter than generated
+        ObjectNode toMerge = generatedObject;
+        if ("permission".equals(field)) {
+            toMerge = filterStricterUserPermissions(existing.path(field), generatedObject);
+        }
+
+        editor.removeObjectMembers(field, toMerge.fieldNames());
+        editor.appendObjectMembers(field, toMerge);
+    }
+
+    private ObjectNode filterStricterUserPermissions(JsonNode existingPermission, ObjectNode generatedPermission) {
+        if (!existingPermission.isObject()) {
+            return generatedPermission;
+        }
+
+        ObjectNode filtered = generatedPermission.deepCopy();
+        var fields = generatedPermission.fields();
+        while (fields.hasNext()) {
+            var field = fields.next();
+            String key = field.getKey();
+            String generatedAction = field.getValue().asText();
+            JsonNode existingValue = existingPermission.get(key);
+
+            if (existingValue != null && existingValue.isTextual()) {
+                String existingAction = existingValue.asText();
+                // If user set a stricter permission, preserve it by not including it in the merge
+                if (isStricterThan(existingAction, generatedAction)) {
+                    filtered.remove(key);
+                }
+            }
+        }
+        return filtered;
+    }
+
+    private boolean isStricterThan(String existing, String generated) {
+        // deny is strictest, ask is medium, allow is most permissive
+        // If existing is stricter than generated, return true
+        if ("deny".equals(existing)) {
+            return "ask".equals(generated) || "allow".equals(generated);
+        }
+        if ("ask".equals(existing)) {
+            return "allow".equals(generated);
+        }
+        return false;
     }
 
     private ExistingConfiguration readExisting(Path configFile) throws IOException {

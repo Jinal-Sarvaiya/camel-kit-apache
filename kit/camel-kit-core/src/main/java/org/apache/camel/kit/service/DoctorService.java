@@ -992,22 +992,52 @@ public class DoctorService {
             if ("citrus".equals(serverName) && !servers.has("citrus")) {
                 continue;
             }
-            List<OpenCodePermissionResolution> resolutions = openCodeTools(pattern).stream()
+
+            List<String> toolNames = new ArrayList<>(openCodeTools(pattern));
+            List<OpenCodePermissionResolution> resolutions = toolNames.stream()
                     .map(tool -> openCodePermissionAction(permission, tool))
                     .toList();
+
+            // Separate explicit tool denials (exact rules) from namespace override issues (wildcard rules)
+            List<String> deniedTools = new ArrayList<>();
             Set<Path> wrongSources = new LinkedHashSet<>();
-            for (OpenCodePermissionResolution resolution : resolutions) {
-                if (resolution.matched() && !"ask".equals(resolution.action())) {
-                    wrongSources.add(permissionSource(resolution.rule(), permissionSources, mcpFile));
+            for (int i = 0; i < resolutions.size(); i++) {
+                OpenCodePermissionResolution resolution = resolutions.get(i);
+                if (resolution.matched() && "deny".equals(resolution.action())) {
+                    // Only report as explicit denial if matched by an exact rule (not a wildcard)
+                    // Extract outer key (before NESTED_RULE separator) to check for wildcards
+                    String outerKey = resolution.rule();
+                    int nestedSep = outerKey.indexOf(NESTED_RULE);
+                    if (nestedSep >= 0) {
+                        outerKey = outerKey.substring(0, nestedSep);
+                    }
+                    if (!outerKey.contains("*")) {
+                        deniedTools.add(toolNames.get(i));
+                    }
                 }
             }
+
             boolean missing = resolutions.stream().anyMatch(resolution -> !resolution.matched());
-            if (wrongSources.isEmpty() && !missing) {
-                String overridingRule = unsafeOpenCodeNamespaceOverride(permission, pattern);
+            if (deniedTools.isEmpty() && !missing) {
+                String overridingRule = unsafeOpenCodeNamespaceOverride(permission, pattern, openCodeTools(pattern));
                 if (overridingRule != null) {
                     wrongSources.add(permissionSource(overridingRule, permissionSources, mcpFile));
                 }
             }
+
+            // Report explicit tool denials first (only for exact rules, not wildcards)
+            if (!deniedTools.isEmpty()) {
+                for (String deniedTool : deniedTools) {
+                    OpenCodePermissionResolution resolution = openCodePermissionAction(permission, deniedTool);
+                    Path source = permissionSource(resolution.rule(), permissionSources, mcpFile);
+                    findings.add(DoctorFinding.fail("mcp", relativize(root, source),
+                            "OpenCode tool '" + deniedTool + "' is explicitly denied",
+                            "Remove the denial or change to 'ask' to retain MCP permission prompts for this tool."));
+                }
+                valid = false;
+            }
+
+            // Report namespace override issues
             if (!wrongSources.isEmpty()) {
                 for (Path source : wrongSources) {
                     findings.add(DoctorFinding.fail("mcp", relativize(root, source),
@@ -1048,8 +1078,9 @@ public class DoctorService {
         if (tools.isEmpty()) {
             return Set.of(serverName + "_tool");
         }
+        // Generate server-qualified tool names in OpenCode format: <server>_<tool>
         return tools.stream()
-                .map(tool -> serverName + "_" + tool.replaceAll("[^a-zA-Z0-9_-]", "_"))
+                .map(tool -> serverName + "_" + tool)
                 .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
     }
 
@@ -1066,6 +1097,16 @@ public class DoctorService {
 
     /** Returns the overriding rule, {@code ""} when no namespace-wide ask rule exists, or {@code null} when safe. */
     private String unsafeOpenCodeNamespaceOverride(JsonNode permission, String managedPattern) {
+        return unsafeOpenCodeNamespaceOverride(permission, managedPattern, java.util.Collections.emptySet());
+    }
+
+    /**
+     * Returns the overriding rule, {@code ""} when no namespace-wide ask rule exists, or {@code null} when safe.
+     * Exempts manifest-listed tools from the override check.
+     */
+    private String unsafeOpenCodeNamespaceOverride(
+            JsonNode permission, String managedPattern,
+            java.util.Set<String> exemptTools) {
         if (permission == null || !permission.isObject()) {
             return "";
         }
@@ -1077,6 +1118,11 @@ public class DoctorService {
             Map.Entry<String, JsonNode> entry = rule.next();
             OpenCodePermissionResolution resolution = openCodeRuleAction(entry.getValue());
             if (!resolution.matched()) {
+                continue;
+            }
+
+            // Exempt manifest-listed exact tools
+            if (exemptTools.contains(entry.getKey())) {
                 continue;
             }
 

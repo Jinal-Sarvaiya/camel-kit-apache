@@ -1,0 +1,5 @@
+id: developer-tasks
+schema: 1
+requires: [core]
+skillTrees: [camel-debug, camel-knowledge, camel-validate, camel-design, camel-implement,
+               camel-test, camel-verify, camel-citrus, camel-prototype]

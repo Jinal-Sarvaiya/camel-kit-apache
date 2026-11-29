@@ -67,8 +67,8 @@ A change is finished when all of the following hold:
 * `./mvnw -Psourcecheck validate` passes.
 * A skill, template or trait change passes `ShippedAssetStructureTest`, and the active documents pass
   `ResourceConsistencyTest` (see xref:architecture.adoc#equalization[the contract tests]).
-* Register each core skill in the workflow manifest and document its public command. Pack skills use their
-  descriptor. Check the generated entry points for all eight agents.
+* List the skill directory in `skillTrees` in the owning pack’s `META-INF/camel-kit/packs/<pack-id>/pack.yaml`.
+  Register each core skill in the workflow manifest and document its public command. Check the generated entry points for all eight agents.
 * No version is hardcoded where `distribution.properties` applies.
 * The documentation is updated, and `CHANGELOG.md` for significant changes.
 * Nothing was skipped, disabled or weakened to get a green build; a failing check is reported, not hidden.
@@ -82,16 +82,27 @@ plain and descriptive.
 
 A skill is a directory under `kit/camel-kit-core/src/main/resources/skills/` with a `SKILL.md` manifest (YAML front
 matter with `name`, `description` and `user_invocable`, then the steps and a guide table) and a `guides/` directory
-of instruction files loaded on demand. Every skill is registered in the workflow manifest
-`camel-kit-workflow.yaml`, which drives the generated command stubs, the trait application and the structural tests:
-a user-facing skill with its `generated_command`, documented in the command reference; an internal skill with
-`status: internal` and `generated_command: null`, referenced from the guide table of the skill that dispatches it. Shared
+of instruction files loaded on demand. Register every core skill in the
+https://github.com/apache/camel-kit/blob/main/kit/camel-kit-core/src/main/resources/workflow/camel-kit-workflow.yaml[core workflow manifest].
+Use the criteria above `skills` to choose its status. For a public skill, add a `commands` entry with `user_facing: true` and `generated_stub: true`.
+Set the skill's `generated_command` to that name, document it in the command reference and check
+xref:agents.adoc#entry-points[each assistant's entry point].
+For an internal helper, set `generated_command: null` and reference its instructions or guides from the calling skill.
+Pack contributions use the <<skill-packs,pack descriptor>>. Shared
 guides under `skills/shared/` feed several skills, so check every caller before editing one. Agent-specific
 behaviour goes into trait files under `templates/traits/<agent>/`, which need no code registration. See
 xref:skills.adoc[] for the structure and the tiers.
 
 [[skill-packs]]
 == Contributing a skill pack
+
+The default distribution selects `core` and `developer-tasks`. A pack can list complete skill directories in
+`skillTrees`, for example `skillTrees: [camel-inspect]`. Ship `skills/camel-inspect/SKILL.md` and its guides
+and examples in the same artifact as its descriptor. The compiler reports each directory under that artifact's
+`skills/` that the selected packs omit. To include it, list it in the owning pack's `skillTrees` and select that pack.
+The core
+workflow declares the existing entry points and their routing. A new extension skill can opt into the router
+through its public frontmatter. Existing overlays that require `core` can still edit the bundled developer tasks.
 
 Put a descriptor in `src/main/resources/META-INF/camel-kit/packs/<id>/pack.yaml`.
 Resource paths in the descriptor are relative to that directory. Pack IDs and the names of skills, stages,
@@ -387,8 +398,9 @@ tests read, and `docs/user-guide.md`; keep them in step with these pages when be
 
 The shared parent, Kit and Knowledge have independent versions and release schedules.
 A product release references a published, released shared parent. All release jobs use Java 21.
-Kit release validation also requires a released `camel.cli.version` and a synchronized Maven mirror;
-snapshot and prerelease host pins cannot be staged. Verify the released Aesh-based host with the CLI compatibility suite. Use the corresponding
+Kit release validation requires released versions for `camel.cli.version` and `camel.mcp.version`, plus a
+synchronized Maven mirror for the CLI host. Verify the released host with the CLI compatibility suite and
+the MCP runner with the shipped target profiles. Use the corresponding
 POM (`pom.xml` with `-N`, `kit/pom.xml`, or `knowledge/pom.xml`) when preparing or staging a
 release; never deploy the root reactor to release one product.
 

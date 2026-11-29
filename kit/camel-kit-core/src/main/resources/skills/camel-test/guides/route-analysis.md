@@ -2,14 +2,13 @@
 
 > **Context variables provided by master SKILL.md:**
 > - `FLOW_NAME` — the flow being tested
-> - `CAMEL_VERSION` — from `.camel-kit/config.properties`
-> - `RUNTIME` — from `.camel-kit/config.properties` (`project.runtime`, default: `main`)
-> - `PLATFORM_BOM` — resolved from `CAMEL_VERSION` + `RUNTIME` via the version mapping table in `skills/shared/mcp-setup.md`
+> - `CAMEL_VERSION` — the selected profile’s `camelVersion`
+> - `RUNTIME` — the selected profile’s `runtime`
+> - `PLATFORM_BOM` — the selected profile’s `catalog.platformBom` from `shared/mcp-setup.md`
 > - `CITRUS_VERSION` — from `.camel-kit/config.properties` (`citrus.version`)
 > - `CITRUS_MCP_VERSION` — from the generated MCP server coordinate, cross-checked against `.camel-kit/config.properties`
 >
-> **Version mapping:** When calling Camel MCP catalog tools, translate `CAMEL_VERSION` to the correct catalog version
-> using the version mapping table in `skills/shared/mcp-setup.md`.
+> Use the selected profile’s three `catalog` arguments on every version-sensitive call under `shared/mcp-setup.md`.
 
 ---
 
@@ -50,7 +49,9 @@ If `citrus.mcp.version` is present, validate it as a Maven-version scalar and re
 `CITRUS_MCP_VERSION`; disagreement invalidates Citrus MCP use. A project configuration value never substitutes for the
 actual generated coordinate.
 
-If `citrus.version` is missing, use `CITRUS_MCP_VERSION`. Do not assume an older fallback version.
+For a direct task without Kit metadata, resolve Citrus from the selected build and existing tests using
+shared/direct-project.md. Ask which version the project should use if it is unresolved. For a Kit workflow
+with no configured Citrus version, use the generated `CITRUS_MCP_VERSION` only when consistent with the build.
 
 ### 0.2 Use Citrus MCP Only for Matching Versions
 

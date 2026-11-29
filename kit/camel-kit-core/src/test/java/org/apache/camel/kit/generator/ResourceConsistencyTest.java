@@ -169,6 +169,40 @@ class ResourceConsistencyTest {
     Path tempDir;
 
     @Test
+    void websiteCoreRecoveryUsesTheBundledDependencyPluginVersion() throws IOException {
+        Path docs = repositoryRoot().resolve("docs");
+        String version = DistributionConfig.loadBundled().mavenDependencyPluginVersion();
+        assertTrue(Files.readAllLines(docs.resolve("antora.yml")).stream().map(String::strip)
+                .anyMatch(("maven-dependency-plugin-version: " + version)::equals));
+        assertTrue(Files.readString(docs.resolve("modules/ROOT/pages/existing-project.adoc"))
+                .contains("org.apache.maven.plugins:maven-dependency-plugin:{maven-dependency-plugin-version}:tree"));
+    }
+
+    @Test
+    void websiteUsesTheBundledCamelMcpRunnerInItsLauncherExamples() throws IOException {
+        Path docs = repositoryRoot().resolve("docs");
+        String version = DistributionConfig.loadBundled().camelMcpVersion();
+        assertTrue(Files.readAllLines(docs.resolve("antora.yml")).stream().map(String::strip)
+                .anyMatch(("camel-mcp-version: " + version)::equals));
+        String page = Files.readString(docs.resolve("modules/ROOT/pages/mcp.adoc"));
+        String coordinate = "org.apache.camel:camel-jbang-mcp:";
+        assertTrue(page.contains(coordinate));
+        assertTrue(page.lines().filter(line -> line.contains(coordinate))
+                .allMatch(line -> line.contains(coordinate + "{camel-mcp-version}:runner")));
+    }
+
+    @Test
+    void catalogGuidesUseDistributionVersionsOrObservedResults() throws IOException {
+        Path skills = repositoryRoot().resolve("kit/camel-kit-core/src/main/resources/skills");
+        Pattern literalVersion = Pattern.compile("\\b\\d+\\.\\d+\\.\\d+\\b");
+        for (String file : List.of("shared/mcp-setup.md", "camel-migrate/SKILL.md",
+                "camel-brainstorm/guides/version-selection.md")) {
+            String instructions = Files.readString(skills.resolve(file)).replaceFirst("(?s)\\A---\\R.*?\\R---\\R", "");
+            assertFalse(literalVersion.matcher(instructions).find(), file);
+        }
+    }
+
+    @Test
     void retiredCommandScanAllowsGuidePaths() {
         Pattern retiredCommand = STALE_PATTERNS.stream()
                 .filter(stale -> stale.description().equals("retired internal command exposed as slash command"))
@@ -985,7 +1019,7 @@ class ResourceConsistencyTest {
                     "Every MCP-summary consumer or subagent must inherit context authority");
         }
         assertContainsAll(catalogResearcher,
-                "camel_catalog_component_maven(component, runtime, platformBom)",
+                "camel_catalog_component_maven(component, runtime, camelVersion, platformBom)",
                 "`camel_catalog_components`, `camel_catalog_eips`",
                 "`camel_catalog_dataformats`, or `camel_catalog_languages`",
                 "A detail-call error is `UNVERIFIED`, not authoritative absence",
@@ -1235,7 +1269,7 @@ class ResourceConsistencyTest {
         assertTrue(testTasks.contains("`[MODULE_DIR]pom.xml` (Spring Boot/Quarkus only"));
         assertTrue(testTasks.contains("do not create a `pom.xml`"));
         assertTrue(testTasks.contains(
-                "camel test run [MODULE_DIR]src/test/resources/[flow-name].camel.it.yaml` exits 0"));
+                "the runner selected by `camel-test/guides/test-runner.md` runs `[MODULE_DIR]src/test/resources/[flow-name].camel.it.yaml` and exits 0"));
     }
 
     @Test
@@ -1364,8 +1398,10 @@ class ResourceConsistencyTest {
         String componentMap = Files.readString(root.resolve("camel-migrate/guides/camel2-component-mapping.md"));
         String brainstorm = Files.readString(root.resolve("camel-brainstorm/SKILL.md"));
 
-        assertTrue(migrate.contains("project.runtime={{RUNTIME}}"));
+        assertContainsAll(migrate, "`target.runtime`", "`target.camelVersion`", "target --migration",
+                "retaining `project.*`");
         assertFalse(migrate.contains("project.runtime=quarkus"));
+        assertFalse(migrate.contains("target.runtime=quarkus"));
         assertTrue(migrate.contains("Maven plugin or build/code-generation task"));
         assertTrue(migrate.contains("Recheck the completed design before approval"));
         assertTrue(versionSelection.contains("project.runtime=main"));
@@ -1454,7 +1490,7 @@ class ResourceConsistencyTest {
         // keys init writes only for greenfield or internal bookkeeping are not workflow constraints
         Set<String> notConstraints
                 = Set.of("project.type", "project.unsupportedReason",
-                        "project.detectedPlatformBomVersion", "project.sourcePlatform");
+                        "project.detectedPlatformBomVersion", "project.sourcePlatform", "project.mavenInputs");
         Set<String> documentedButNeverWritten = new LinkedHashSet<>(documented);
         documentedButNeverWritten.removeAll(written);
         assertTrue(documentedButNeverWritten.isEmpty(),
@@ -1764,10 +1800,11 @@ class ResourceConsistencyTest {
                 "test-generation must iterate over actual generated endpoints");
         assertFalse(testGeneration.contains("<pinned-compatible-version>"),
                 "test-generation must not emit unresolved dependency version placeholders");
-        assertTrue(testGeneration.contains("org.testcontainers:postgresql:RELEASE"),
-                "test-generation must provide a resolvable PostgreSQL Testcontainers dependency");
-        assertTrue(testGeneration.contains("org.testcontainers:mongodb:RELEASE"),
-                "test-generation must provide a resolvable MongoDB Testcontainers dependency");
+        assertFalse(testGeneration.contains(":RELEASE"));
+        assertTrue(testGeneration.contains("org.citrusframework:citrus-jbang-connector:{CITRUS_VERSION}"));
+        assertFalse(testGeneration.contains("org.testcontainers:"));
+        assertTrue(testGeneration.contains("org.citrusframework:citrus-testcontainers:{CITRUS_VERSION}"));
+        assertTrue(testGeneration.contains("Write exact versions"));
         assertTrue(testGeneration.contains("`{TEST_DIR}jbang.properties`"),
                 "JBang test dependencies must be written beside the generated test resources");
         assertFalse(testGeneration.contains("`test/jbang.properties`"),

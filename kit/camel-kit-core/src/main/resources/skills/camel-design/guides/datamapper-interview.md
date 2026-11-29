@@ -7,7 +7,9 @@
 
 You are now acting as a **Data Mapping Specialist**. This guide is loaded by `camel-brainstorm` when the user mentions data transformation or field mapping and the format pair is XML→XML, JSON→JSON, JSON→XML, or XML→JSON.
 
-Follow the steps below, then return control to `camel-brainstorm` at Question 8.
+**Contract artifact references:** `camel-brainstorm` Question 7a passes any existing contract artifacts from Questions 7b, 7c, and 8b. Check for these references before asking for schemas in Steps 2-3.
+
+Follow the steps below, then return control to the calling guide.
 
 ---
 
@@ -24,6 +26,26 @@ Is this correct? (yes / no — specify the correct pair)
 ---
 
 ## Step 2: Source Schema
+
+**Check for existing artifact:** If `camel-brainstorm` Question 7b recorded a source contract, check the status and artifact:
+
+- **Status "existing" with artifact** - Extract schema from artifact and skip request below
+- **Status "designed" with artifact** - Extract schema from artifact and skip request below
+- **Status "designed" without artifact** - This mapping should have been deferred by Q7a. If reached here, note error: mapping depends on design approval for proposed contract
+- **Status "not-applicable"** - Proceed with schema-less path (option c below)
+- **Status "pending"** - This mapping should have been deferred by Q7a
+
+For artifacts with schemas:
+- **JSON Schema / XSD files** - Use file path as-is
+- **OpenAPI / AsyncAPI with embedded schema** - Extract message schema, save to `{flow-name}-source.schema.json` in project root, record this path
+- **WSDL with embedded XSD** - Extract XSD, save to `{flow-name}-source.xsd` in project root, record this path
+- **Inline content** - Save to `{flow-name}-source.{xsd|schema.json}` in project root, record this path
+
+Preserve schema references: if the extracted schema references other components in the original document (e.g., OpenAPI Order references OrderItem), save the complete schema with all referenced components to maintain validity.
+
+Skip request below after extracting and saving schema.
+
+**If no source schema artifact is available and status allows schema-less mapping, ask:**
 
 ```
 Please provide the source schema.
@@ -45,6 +67,35 @@ c) No schema — I'll describe the fields manually
 ---
 
 ## Step 3: Target Schema
+
+**Check for existing artifact:** If `camel-brainstorm` Question 7c (single-destination) or Question 8b (conditional routing branch) recorded a destination contract, check the status and artifact:
+
+- **Status "existing" with artifact** - Extract schema from artifact and skip request below
+- **Status "designed" with artifact** - Extract schema from artifact and skip request below  
+- **Status "designed" without artifact** - This mapping should have been deferred by Q7a. If reached here, note error: mapping depends on design approval for proposed contract
+- **Status "not-applicable"** - Proceed with schema-less path (option c below)
+- **Status "pending"** - This mapping should have been deferred by Q7a
+
+For artifacts with schemas:
+- **JSON Schema / XSD files** - Use file path as-is
+- **OpenAPI / AsyncAPI with embedded schema** - Extract message schema, save to unique path (see below), record this path
+- **WSDL with embedded XSD** - Extract XSD, save to unique path (see below), record this path
+- **Inline content** - Save to unique path (see below), record this path
+
+**Unique path generation for extracted/inline schemas:**
+- **Single-destination flow** - Use `{flow-name}-target.schema.json` or `{flow-name}-target.xsd`
+- **Conditional routing (multiple branches)** - Use `{flow-name}-{branch-identifier}-target.schema.json` or `{flow-name}-{branch-identifier}-target.xsd`
+  - Branch identifier: use routing condition name (e.g., "billing", "warehouse") or branch index (e.g., "branch1", "branch2")
+  - Each destination's schema gets its own file to prevent overwriting
+  - Example: `orders-billing-target.schema.json`, `orders-warehouse-target.schema.json`
+
+Preserve schema references: if the extracted schema references other components in the original document, save the complete schema with all referenced components to maintain validity.
+
+Carry the exact recorded path into the mapping specification so each branch references its correct schema file.
+
+Skip request below after extracting and saving schema.
+
+**If no target schema artifact is available and status allows schema-less mapping, ask:**
 
 ```
 Please provide the target schema.
@@ -219,4 +270,4 @@ The shared guide will:
 
 **Schema-less path:** If source or target has no schema file (Step 2c or 3c selected), the type is still `JSON_SCHEMA` or `XML_SCHEMA` (based on the data format) — the schema path is `"none"`. Pass the manually described field names and types. The shared guide will compute XPaths from the field paths without needing schema files. Only use `Primitive` if the data is a truly scalar value (single string, number, or boolean).
 
-**When done:** return control to `camel-brainstorm` and continue at Question 8 (Sink System).
+**When done:** return control to the calling guide. The calling guide determines the next step.

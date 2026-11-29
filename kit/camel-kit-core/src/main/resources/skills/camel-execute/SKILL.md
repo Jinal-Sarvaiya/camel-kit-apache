@@ -44,6 +44,10 @@ AUTONOMOUS EXECUTION: Execute ALL validated tasks from the plan using wave analy
 
 ---
 
+## Target runtime
+
+Use the selected profile as described in `shared/mcp-setup.md`, Rule 1, including its migration handoff.
+
 ## Invocation Modes
 
 This skill supports two invocation modes (see `shared/pipeline-infrastructure.md` for details):
@@ -200,7 +204,8 @@ The probe prevents wasting implementation cycles on environments that cannot sup
 **Before executing any tasks, check if this is an existing project:**
 
 Read `.camel-kit/config.properties`:
-- If `project.type=existing` → **enforce existing project constraints**
+- For migrations, honor baseline and approved scope, using the destination for runtime and dependency versions.
+- For additions, if `project.type=existing` → **enforce existing project constraints**
 - If `project.type=greenfield` or missing → **skip to Step 1**
 
 ### For Existing Projects: Pre-Execution Validation
@@ -218,7 +223,8 @@ Read `.camel-kit/config.properties`:
    and do not execute. Treat `project.discoveryGaps` as items to inspect in the source before editing, not as proof
    that nothing exists.
 
-   **A missing `project.runtime` or `project.camelVersion` means discovery found conflicting or no evidence, not that
+   When `project.needsResolvedCore=true` and `project.camelVersion` is missing, first follow “Recover the core version from Maven” in
+   `camel-brainstorm/guides/version-selection.md`. **A still-missing `project.runtime` or `project.camelVersion` means discovery found conflicting or no evidence, not that
    the project has no constraint.** If either is absent, or `project.discoveryGaps` reports conflicting runtimes or
    Camel versions or a failed discovery, STOP and report it: the user must resolve it before any file is edited. Never
    fill the value in from the shipped version tables.
@@ -620,7 +626,9 @@ When isolation is supported, only the structured report flows back to the orches
 
 After the cross-cutting review, run the full verification loop in an isolated subagent when supported, or inline otherwise.
 
-1. Run the verification role with:
+1. Give the verifier this assignment, including when it starts with a fresh context:
+   "Verify the completed implementation for Execute Step 3.5 and return the structured verification report."
+   Supply:
    - The `camel-verify` skill (`skills/camel-verify/SKILL.md`)
    - Both guides: `verify-loop.md` and `error-taxonomy.md`
    - Project configuration (runtime, Camel version, module path)
@@ -684,7 +692,7 @@ Save the completion summary as `docs/camel-kit/<PIPELINE_ID>/execution-report.md
 
 **Post-completion transition (invocation mode dependent):**
 
-- **Chained mode:** auto-invoke `camel-validate` (the pipeline continues to Phase 4). After its report returns, the
+- **Chained mode:** auto-invoke `camel-validate` with this exact pipeline ID, selected target and execution report (the pipeline continues to Phase 4). After its report returns, the
   execute parent finishes documentation reconciliation and records its honest result using
   `shared/documentation-reconciliation.md`. Capture a source snapshot before the final comparison; use the validation
   report as evidence, not permission to change code or accepted decisions. Report documentation separately from
@@ -692,7 +700,7 @@ Save the completion summary as `docs/camel-kit/<PIPELINE_ID>/execution-report.md
   documentation review report before recording, then emit a separate final summary with COMPLETE/PARTIAL/FAILED,
   current-doc paths, receipt/report paths and unresolved discrepancies. Preserve the earlier execution and validation
   reports as evidence of their stage; do not rewrite them to imply the receipt existed before finalization.
-- **Standalone mode:** print confirmation and STOP. Do NOT auto-invoke validate.
+- **Standalone mode:** print the execution report path and `/camel-validate <PIPELINE_ID>` with the resolved ID filled in, then STOP. Do NOT auto-invoke validate.
 
 ---
 

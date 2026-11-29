@@ -23,16 +23,18 @@ Camel-Kit adds structured AI-agent workflows to your assistant that guide you th
 Entry:        /camel-start         (routes migration, planning, execution, validation,
                                     debugging, or greenfield work based on context)
 
-Greenfield:   /camel-brainstorm → /camel-plan → /camel-execute → /camel-validate
+Greenfield:   /camel-brainstorm → /camel-plan → /camel-execute → /camel-validate <PIPELINE_ID>
                                                       ├── implements (camel-implement)
                                                       ├── verifies (camel-verify, internal)
                                                       └── tests (camel-test)
 
-Migration:    /camel-migrate    → /camel-plan → /camel-execute → /camel-validate
+Migration:    /camel-migrate    → /camel-plan → /camel-execute → /camel-validate <PIPELINE_ID>
 
 Utilities:    /camel-ship          (Technology Preview — delegate to the local Ship controller)
               /camel-knowledge     (documentation Q&A)
               /camel-debug         (standalone troubleshooting)
+              /camel-citrus        (Citrus tests for selected routes)
+              /camel-prototype     (runnable sample and optional design handoff)
 ```
 
 | Command | Purpose |
@@ -43,6 +45,8 @@ Utilities:    /camel-ship          (Technology Preview — delegate to the local
 | `/camel-plan` | Reviews approved design, creates a detailed implementation plan with wave analysis for parallel execution |
 | `/camel-execute` | Orchestrated execution — probes the environment, implements tasks in dependency waves, runs adversarial/spec/quality reviews, and performs applicable smoke and runtime verification |
 | `/camel-validate` | Final static quality gate or standalone project check — covers schema, endpoints, quality, security, anti-patterns, and constitution compliance without modifying routes |
+| `/camel-citrus` | Author or run Citrus tests for a selected application |
+| `/camel-prototype` | Try a runnable sample, then optionally carry it into Brainstorm |
 | `/camel-debug` | Standalone troubleshooting outside a pipeline for broken routes, build failures, startup errors, and runtime exceptions |
 | `/camel-ship` | **Technology Preview.** Thin harness entry point for the local Ship controller, which owns the end-to-end run and configurable oversight (`always`, `smart`, `never`) |
 | `/camel-knowledge` | Documentation Q&A — semantic search over Apache Camel docs, CVE advisories, release notes, and component catalog |
@@ -60,10 +64,10 @@ Utilities:    /camel-ship          (Technology Preview — delegate to the local
 | Java 21+ | Runtime | [SDKMAN](https://sdkman.io/), [Adoptium](https://adoptium.net/), or your package manager |
 | [JBang](https://www.jbang.dev/) | CLI launcher for camel-kit | See below |
 | [Camel JBang](https://camel.apache.org/manual/camel-jbang.html) | `camel run` for route execution and runtime verification | `jbang app install camel@apache/camel` |
-| [Camel JBang test plugin](https://camel.apache.org/manual/camel-jbang.html) | `camel test run` for Citrus integration tests in the verify loop | `camel plugin add test` |
+| [Camel JBang test plugin](https://camel.apache.org/manual/camel-jbang.html) | Optional when its Citrus version matches the project. JBang also runs the pinned Citrus version directly. | `camel plugin add test` |
 | [Docker](https://docs.docker.com/get-docker/) | Conditional: external-service probes and full Citrus/Testcontainers verification | Install Docker Engine or Docker Desktop |
 
-Camel JBang and its test plugin are needed for the complete execution and verification loops. Docker-dependent checks are reported as skipped when Docker is unavailable; design, planning, and checks that do not need containers still work.
+Camel JBang is needed for checks that start a Camel CLI route. Citrus tests use a matching test plugin or the pinned Citrus JBang runner. Docker-dependent checks are reported as skipped when Docker is unavailable; design, planning, and checks that do not need containers still work.
 
 **Technology Preview:** Camel Ship is still being stabilized. Its behavior and interfaces may change, and it is not recommended for production use. For the established staged workflow, start with `/camel-start`.
 
@@ -125,7 +129,7 @@ targets are replaced by `bob2` (the default) and `antigravity`; see the
 
 ### Upgrade from 0.4.0
 
-Camel Main, Camel Spring Boot, and Camel MCP now default to `4.22.1`; the supported
+In Kit `0.4.1`, Camel Main, Camel Spring Boot, and Camel MCP default to `4.22.1`; the supported
 older LTS patch remains `4.18.4`. Spring Boot uses `4.1.1`, matching the published Camel
 Spring Boot release. Quarkus retains its independently aligned platform versions.
 Camel `4.22.1` maps to Forage `1.6.1`, including its InfluxDB 1 and 2 client factories for

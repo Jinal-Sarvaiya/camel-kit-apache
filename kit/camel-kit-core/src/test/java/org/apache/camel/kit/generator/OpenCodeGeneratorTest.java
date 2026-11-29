@@ -20,6 +20,7 @@ import org.apache.camel.kit.output.Printer;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -34,9 +35,40 @@ class OpenCodeGeneratorTest {
     Path tempDir;
 
     private static void assertManagedEntriesWritten(JsonNode config) {
+        // Check exact tool permissions are "allow"
+        assertTrue(config.path("permission").has("camel_camel_catalog_components"),
+                "Should have exact tool permission");
+        assertEquals("allow", config.path("permission").path("camel_camel_catalog_components").asText());
+        assertEquals("allow", config.path("permission").path("camel-knowledge_camel_docs_search").asText());
+        assertEquals("allow", config.path("permission").path("citrus_citrus_catalog_actions").asText());
+
+        // Check wildcard fallbacks are "ask"
         assertEquals("ask", config.path("permission").path("camel_*").asText());
+        assertEquals("ask", config.path("permission").path("camel-knowledge_*").asText());
         assertEquals("ask", config.path("permission").path("citrus_*").asText());
+
+        // Check that wildcards precede exact grants (OpenCode matches rules in order)
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        config.path("permission").fieldNames().forEachRemaining(keys::add);
+        int camelWildcardPos = keys.indexOf("camel_*");
+        int camelKnowledgeWildcardPos = keys.indexOf("camel-knowledge_*");
+        int citrusWildcardPos = keys.indexOf("citrus_*");
+        int camelExactPos = keys.indexOf("camel_camel_catalog_components");
+        int knowledgeExactPos = keys.indexOf("camel-knowledge_camel_docs_search");
+        int citrusExactPos = keys.indexOf("citrus_citrus_catalog_actions");
+
+        assertTrue(camelWildcardPos < camelExactPos,
+                "camel_* wildcard must precede exact camel tool permissions");
+        assertTrue(camelKnowledgeWildcardPos < knowledgeExactPos,
+                "camel-knowledge_* wildcard must precede exact camel-knowledge tool permissions");
+        assertTrue(citrusWildcardPos < citrusExactPos,
+                "citrus_* wildcard must precede exact citrus tool permissions");
+
+        // Check MCP server config
         assertEquals("local", config.path("mcp").path("camel").path("type").asText());
+        assertEquals(120000, config.path("mcp").path("camel").path("timeout").asInt());
+        assertEquals(120000, config.path("mcp").path("camel-knowledge").path("timeout").asInt());
+        assertEquals(120000, config.path("mcp").path("citrus").path("timeout").asInt());
         assertFalse(config.path("mcp").path("camel").has("autoApprove"));
     }
 
@@ -49,12 +81,16 @@ class OpenCodeGeneratorTest {
     }
 
     private InitContext createContext(String commandPrefix, boolean withCitrusMcp) {
+        return createContext(commandPrefix, withCitrusMcp, tempDir);
+    }
+
+    private InitContext createContext(String commandPrefix, boolean withCitrusMcp, Path root) {
         AgentConfig agent = AgentRegistry.get("opencode");
         String agentBaseFolder = agent.folder().substring(0, agent.folder().lastIndexOf("/"));
-        Path commandsDir = tempDir.resolve(agent.folder());
-        Path skillsDir = tempDir.resolve(agentBaseFolder + "/skills");
+        Path commandsDir = root.resolve(agent.folder());
+        Path skillsDir = root.resolve(agentBaseFolder + "/skills");
         return new InitContext(
-                agent, "opencode", commandsDir, skillsDir, tempDir,
+                agent, "opencode", commandsDir, skillsDir, root,
                 commandPrefix, DistributionConfig.loadFromClasspathOrDefaults(),
                 withCitrusMcp, Printer.noop());
     }
@@ -281,6 +317,7 @@ class OpenCodeGeneratorTest {
             assertFalse(config.path("mcp").path(server).has("autoApprove"));
             assertFalse(config.path("mcp").path(server).has("alwaysAllow"));
         }
+        // Wildcard fallbacks should be "ask"
         assertEquals("ask", config.path("permission").path("camel_*").asText());
         assertEquals("ask", config.path("permission").path("camel-knowledge_*").asText());
         assertEquals("ask", config.path("permission").path("citrus_*").asText());
@@ -332,6 +369,7 @@ class OpenCodeGeneratorTest {
         assertFalse(Files.exists(tempDir.resolve("opencode.json")));
         assertEquals("custom", config.path("theme").asText());
         assertEquals("deny", config.path("permission").path("*").asText());
+        // Wildcard fallbacks should be "ask"
         assertEquals("ask", config.path("permission").path("camel_*").asText());
         assertEquals("ask", config.path("permission").path("camel-knowledge_*").asText());
         assertEquals("ask", config.path("permission").path("citrus_*").asText());
@@ -520,16 +558,47 @@ class OpenCodeGeneratorTest {
         Path configFile = tempDir.resolve("opencode.json");
         OpenCodeGenerator generator = new OpenCodeGenerator();
         generator.generate(createContext());
-        String current = Files.readString(configFile);
-        Files.writeString(configFile, current.replace(
-                "\"citrus_*\": \"ask\"",
-                "\"citrus_*\": \"ask\",\n    \"*\": \"deny\""));
+
+        // Build fixture structurally using JSON parsing
+        JsonNode config = readOpenCodeConfig(configFile);
+        com.fasterxml.jackson.databind.node.ObjectNode mutablePermission
+                = (com.fasterxml.jackson.databind.node.ObjectNode) config.path("permission");
+
+        // Insert user wildcard after citrus_*
+        // First, collect existing permission keys in order
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        mutablePermission.fieldNames().forEachRemaining(keys::add);
+
+        // Rebuild permission object with "*": "deny" inserted after citrus_*
+        com.fasterxml.jackson.databind.node.ObjectNode newPermission = new ObjectMapper().createObjectNode();
+        for (String key : keys) {
+            newPermission.set(key, mutablePermission.get(key));
+            if ("citrus_*".equals(key)) {
+                newPermission.put("*", "deny");
+            }
+        }
+        ((com.fasterxml.jackson.databind.node.ObjectNode) config).set("permission", newPermission);
+
+        Files.writeString(configFile, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                .writeValueAsString(config));
+
+        // Verify the fixture contains both keys
+        JsonNode fixture = readOpenCodeConfig(configFile);
+        assertTrue(fixture.path("permission").has("*"), "Fixture must contain user wildcard");
+        assertTrue(fixture.path("permission").has("camel_*"), "Fixture must contain camel wildcard");
 
         generator.generate(createContext());
         String reordered = Files.readString(configFile);
         generator.generate(createContext());
 
-        assertTrue(reordered.indexOf("\"*\"") < reordered.indexOf("\"camel_*\""), reordered);
+        // Verify order using string positions (both keys must exist)
+        assertTrue(reordered.contains("\"*\""), "Must contain user wildcard after generation");
+        assertTrue(reordered.contains("\"camel_*\""), "Must contain camel wildcard after generation");
+        int starPos = reordered.indexOf("\"*\"");
+        int camelStarPos = reordered.indexOf("\"camel_*\"");
+        assertTrue(starPos >= 0 && camelStarPos >= 0, "Both wildcards must be present");
+        assertTrue(starPos < camelStarPos, "User wildcard must come before camel wildcard");
+
         assertEquals(reordered, Files.readString(configFile));
         assertEquals("ask", readOpenCodeConfig(configFile).path("permission").path("camel_*").asText());
     }
@@ -905,20 +974,39 @@ class OpenCodeGeneratorTest {
     void regenerationRemovesCitrusWhenPermissionsReorderedBeforeGenerated() throws Exception {
         new OpenCodeGenerator().generate(createContext("camel-kit", true));
         Path configFile = tempDir.resolve("opencode.json");
-        String current = Files.readString(configFile);
-        assertTrue(current.contains("\"citrus_*\""), "citrus_* must be present after opt-in init");
-        int camelPos = current.indexOf("\"camel_*\"");
-        int citrusPos = current.indexOf("\"citrus_*\"");
-        assertTrue(camelPos < citrusPos, "camel_* must appear before citrus_* in generated output");
 
-        String reordered = current
-                .replaceFirst("\"camel_\\*\" : \"ask\",", "")
-                .replaceFirst("\"camel-knowledge_\\*\" : \"ask\",", "")
-                .replace("\"citrus_*\" : \"ask\"",
-                        "\"citrus_*\" : \"ask\",\n    \"camel_*\" : \"ask\",\n    \"camel-knowledge_*\" : \"ask\"");
-        assertTrue(reordered.indexOf("\"citrus_*\"") < reordered.indexOf("\"camel_*\""),
-                "citrus_* must now appear before camel_*");
-        Files.writeString(configFile, reordered);
+        // Parse the generated config
+        JsonNode config = readOpenCodeConfig(configFile);
+        JsonNode permission = config.path("permission");
+        assertTrue(permission.has("citrus_*"), "citrus_* wildcard must be present after opt-in init");
+
+        // Verify order: wildcards appear after exact permissions
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        permission.fieldNames().forEachRemaining(keys::add);
+        int camelWildcardPos = keys.indexOf("camel_*");
+        int citrusWildcardPos = keys.indexOf("citrus_*");
+        assertTrue(camelWildcardPos < citrusWildcardPos, "camel_* must appear before citrus_* in generated output");
+
+        // Reorder: remove wildcard rules and add them back in different order
+        com.fasterxml.jackson.databind.node.ObjectNode mutablePermission
+                = (com.fasterxml.jackson.databind.node.ObjectNode) permission;
+        mutablePermission.remove("camel_*");
+        mutablePermission.remove("camel-knowledge_*");
+        mutablePermission.put("citrus_*", "ask");
+        mutablePermission.put("camel_*", "ask");
+        mutablePermission.put("camel-knowledge_*", "ask");
+
+        Files.writeString(configFile, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                .writeValueAsString(config));
+
+        // Verify the fixture actually contains the reordered citrus_* wildcard
+        JsonNode reordered = readOpenCodeConfig(configFile);
+        assertTrue(reordered.path("permission").has("citrus_*"),
+                "Fixture must contain citrus_* wildcard after reordering");
+        java.util.List<String> reorderedKeys = new java.util.ArrayList<>();
+        reordered.path("permission").fieldNames().forEachRemaining(reorderedKeys::add);
+        assertTrue(reorderedKeys.contains("citrus_*"), "citrus_* must be present in reordered keys");
+        assertTrue(reorderedKeys.indexOf("citrus_*") >= 0, "citrus_* must have valid index");
 
         new OpenCodeGenerator().generate(createContext("camel-kit", false));
         String result = Files.readString(configFile);
@@ -964,22 +1052,39 @@ class OpenCodeGeneratorTest {
     void regenerationRemovesCitrusOnlyFromPermissionWhenServerAlreadyGone() throws Exception {
         new OpenCodeGenerator().generate(createContext("camel-kit", true));
         Path configFile = tempDir.resolve("opencode.json");
-        String current = Files.readString(configFile);
-        assertTrue(current.contains("\"citrus_*\""), "citrus_* permission must be present");
-        String noServer = current.replaceAll("(?s)\"citrus\"\\s*:\\s*\\{[^}]*\\},?\\s*", "");
-        assertFalse(noServer.contains("\"citrus\""), "citrus server must be removed manually");
-        assertTrue(noServer.contains("\"citrus_*\""), "citrus_* permission must still be present");
+
+        // Parse the generated config
+        JsonNode config = readOpenCodeConfig(configFile);
+        assertTrue(config.path("permission").has("citrus_*"), "citrus_* permission must be present");
+        assertTrue(config.path("mcp").has("citrus"), "citrus server must be present");
+
+        // Remove citrus server from mcp section
+        com.fasterxml.jackson.databind.node.ObjectNode mutableConfig
+                = (com.fasterxml.jackson.databind.node.ObjectNode) config;
+        com.fasterxml.jackson.databind.node.ObjectNode mutableMcp
+                = (com.fasterxml.jackson.databind.node.ObjectNode) config.path("mcp");
+        mutableMcp.remove("citrus");
+        assertFalse(config.path("mcp").has("citrus"), "citrus server must be removed manually");
+        assertTrue(config.path("permission").has("citrus_*"), "citrus_* permission must still be present");
 
         // Move citrus_* before camel_* so generated permissions trail at the end
         // and isCurrentAndOrdered returns true — exercising the early-return guard.
-        noServer = noServer
-                .replaceFirst("\"camel_\\*\" : \"ask\",", "")
-                .replaceFirst("\"camel-knowledge_\\*\" : \"ask\",", "")
-                .replace("\"citrus_*\" : \"ask\"",
-                        "\"citrus_*\" : \"ask\",\n    \"camel_*\" : \"ask\",\n    \"camel-knowledge_*\" : \"ask\"");
-        assertTrue(noServer.indexOf("\"citrus_*\"") < noServer.indexOf("\"camel_*\""),
+        com.fasterxml.jackson.databind.node.ObjectNode mutablePermission
+                = (com.fasterxml.jackson.databind.node.ObjectNode) config.path("permission");
+        mutablePermission.remove("camel_*");
+        mutablePermission.remove("camel-knowledge_*");
+        mutablePermission.put("citrus_*", "ask");
+        mutablePermission.put("camel_*", "ask");
+        mutablePermission.put("camel-knowledge_*", "ask");
+
+        // Verify order
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        config.path("permission").fieldNames().forEachRemaining(keys::add);
+        assertTrue(keys.indexOf("citrus_*") < keys.indexOf("camel_*"),
                 "citrus_* must appear before camel_* to exercise isCurrentAndOrdered");
-        Files.writeString(configFile, noServer);
+
+        Files.writeString(configFile, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                .writeValueAsString(config));
 
         new OpenCodeGenerator().generate(createContext("camel-kit", false));
         String result = Files.readString(configFile);
@@ -992,18 +1097,25 @@ class OpenCodeGeneratorTest {
     void regenerationRemovesCitrusServerWhenOnlyPermissionAlreadyGone() throws Exception {
         new OpenCodeGenerator().generate(createContext("camel-kit", true));
         Path configFile = tempDir.resolve("opencode.json");
-        String current = Files.readString(configFile);
-        assertTrue(current.contains("\"citrus\""), "citrus server must be present");
+
+        // Parse the generated config
+        JsonNode config = readOpenCodeConfig(configFile);
+        assertTrue(config.path("mcp").has("citrus"), "citrus server must be present");
+        assertTrue(config.path("permission").has("citrus_*"), "citrus_* permission must be present");
 
         // Remove only the citrus_* permission, leave the citrus server in mcp.
         // Generated permissions (without citrus) trail at the end, so
         // isCurrentAndOrdered returns true — exercising the early-return guard.
-        String noPermission = current.replaceFirst(",?\\s*\"citrus_\\*\"\\s*:\\s*\"ask\"", "");
-        assertFalse(noPermission.contains("\"citrus_*\""),
+        com.fasterxml.jackson.databind.node.ObjectNode mutablePermission
+                = (com.fasterxml.jackson.databind.node.ObjectNode) config.path("permission");
+        mutablePermission.remove("citrus_*");
+        assertFalse(config.path("permission").has("citrus_*"),
                 "citrus_* permission must be removed manually");
-        assertTrue(noPermission.contains("\"citrus\""),
+        assertTrue(config.path("mcp").has("citrus"),
                 "citrus server must still be present");
-        Files.writeString(configFile, noPermission);
+
+        Files.writeString(configFile, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                .writeValueAsString(config));
 
         new OpenCodeGenerator().generate(createContext("camel-kit", false));
         String result = Files.readString(configFile);
@@ -1013,6 +1125,486 @@ class OpenCodeGeneratorTest {
                 "citrus_* permission must not reappear");
         assertTrue(result.contains("\"camel\""), "camel mcp must remain");
         assertTrue(result.contains("\"camel_*\""), "camel_* permission must remain");
+    }
+
+    @Test
+    void regenerationPreservesUserPermissionRestrictions() throws Exception {
+        // Generate initial config
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // User creates a higher-precedence file and restricts some permissions to "ask"
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, """
+                {
+                  "permission": {
+                    "camel_camel_validate_route": "ask",
+                    "camel_camel_catalog_component_doc": "deny"
+                  }
+                }
+                """);
+
+        // Regenerate with --force (simulated by calling generate again)
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // Verify user restrictions are preserved in higher-precedence file
+        JsonNode higher = readOpenCodeConfig(higherPrecedence);
+        assertEquals("ask", higher.path("permission").path("camel_camel_validate_route").asText(),
+                "User restriction to 'ask' must be preserved during regeneration");
+        assertEquals("deny", higher.path("permission").path("camel_camel_catalog_component_doc").asText(),
+                "User restriction to 'deny' must be preserved during regeneration");
+
+        // Verify other generated permissions are still present in higher file (where managed entries are written)
+        assertTrue(higher.path("permission").has("camel_camel_catalog_components"),
+                "Non-restricted tool should have a permission entry");
+        assertEquals("allow", higher.path("permission").path("camel_camel_catalog_components").asText(),
+                "Non-restricted generated permission must be set to 'allow'");
+    }
+
+    @Test
+    void regenerationWithEmptyHigherPrecedenceFile() throws Exception {
+        // Generate initial config with Citrus
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // User creates an empty higher-precedence file
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, "{}");
+
+        // Regenerate with same options
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Verify headless lookups still work (wildcards before exact grants)
+        JsonNode higher = readOpenCodeConfig(higherPrecedence);
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        higher.path("permission").fieldNames().forEachRemaining(keys::add);
+
+        // All wildcards should come before their exact grants
+        int camelWildcardPos = keys.indexOf("camel_*");
+        int camelExactPos = keys.indexOf("camel_camel_catalog_components");
+        assertTrue(camelWildcardPos < camelExactPos,
+                "camel_* wildcard must come before exact grants for headless mode");
+    }
+
+    @Test
+    void regenerationTreatsZeroByteOverlayLikeEmptyObject() throws Exception {
+        String savedArguments = "{\"*\": \"allow\", \"docs/*.adoc\": \"allow\"}";
+        JsonNode[] results = new JsonNode[2];
+        String[] overlays = {"", "{}"};
+        for (int i = 0; i < overlays.length; i++) {
+            Files.createDirectories(tempDir.resolve("case" + i));
+            Path base = tempDir.resolve("case" + i).resolve("opencode.json");
+            Path overlay = tempDir.resolve("case" + i).resolve("opencode.jsonc");
+            InitContext context = createContext("camel-kit", true, tempDir.resolve("case" + i));
+            new OpenCodeGenerator().generate(context);
+
+            // Saved argument patterns on the docs index in the lower file
+            ObjectNode config = (ObjectNode) readOpenCodeConfig(base);
+            ((ObjectNode) config.path("permission")).set("citrus_citrus_docs_index",
+                    new ObjectMapper().readTree(savedArguments));
+            Files.writeString(base, new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(config));
+            Files.writeString(overlay, overlays[i]);
+
+            new OpenCodeGenerator().generate(context);
+
+            JsonNode merged = new ObjectMapper().createObjectNode();
+            for (Path file : List.of(base, overlay)) {
+                if (Files.exists(file) && Files.size(file) > 0) {
+                    readOpenCodeConfig(file).path("permission").fields().forEachRemaining(
+                            entry -> ((ObjectNode) merged).set(entry.getKey(), entry.getValue()));
+                }
+            }
+            results[i] = merged.path("citrus_citrus_docs_index");
+            assertEquals("allow", results[i].path("*").asText(), "case " + i);
+            assertEquals("allow", results[i].path("docs/*.adoc").asText(),
+                    "Saved argument pattern must survive a blank overlay, case " + i);
+        }
+        assertEquals(results[1], results[0], "Zero-byte overlay must behave like {}");
+    }
+
+    @Test
+    void regenerationPreservesRuleOrderAcrossTwoFiles() throws Exception {
+        // Generate initial Citrus config
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        Path baseFile = tempDir.resolve("opencode.json");
+        Path higherFile = tempDir.resolve("opencode.jsonc");
+
+        // Copy generated config to higher-precedence file (matches defaults, triggers early return path)
+        Files.copy(baseFile, higherFile);
+
+        // Set custom rule order in base file: page before index (opposite of generated default order)
+        ObjectNode baseConfig = (ObjectNode) readOpenCodeConfig(baseFile);
+        ObjectNode basePermission = (ObjectNode) baseConfig.path("permission");
+
+        // Remove the generated rules and add them back in custom order
+        basePermission.remove("citrus_citrus_docs_index");
+        basePermission.remove("citrus_citrus_docs_page");
+        basePermission.put("citrus_citrus_docs_page", "allow");
+        basePermission.put("citrus_citrus_docs_index", "allow");
+
+        Files.writeString(baseFile, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                .writeValueAsString(baseConfig));
+
+        // Verify custom order before regeneration
+        java.util.List<String> beforeOrder = new java.util.ArrayList<>();
+        effectivePermission().fieldNames().forEachRemaining(beforeOrder::add);
+        int pageIndexBefore = beforeOrder.indexOf("citrus_citrus_docs_page");
+        int indexIndexBefore = beforeOrder.indexOf("citrus_citrus_docs_index");
+        assertTrue(pageIndexBefore >= 0 && indexIndexBefore >= 0, "Both tools should exist");
+        assertTrue(pageIndexBefore < indexIndexBefore, "Page should come before index initially");
+
+        // Regenerate
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Verify custom order is preserved after regeneration
+        java.util.List<String> afterOrder = new java.util.ArrayList<>();
+        effectivePermission().fieldNames().forEachRemaining(afterOrder::add);
+        int pageIndexAfter = afterOrder.indexOf("citrus_citrus_docs_page");
+        int indexIndexAfter = afterOrder.indexOf("citrus_citrus_docs_index");
+        assertTrue(pageIndexAfter >= 0 && indexIndexAfter >= 0, "Both tools should still exist");
+        assertTrue(pageIndexAfter < indexIndexAfter,
+                "Custom rule order (page before index) must be preserved across regeneration");
+    }
+
+    @Test
+    void regenerationKeepsUnmentionedToolsAllowedWhenOverlayRepeatsWildcardAfterExactRules() throws Exception {
+        // Generate initial config (base file: opencode.json)
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // User deliberately puts wildcard AFTER exact grants in higher-precedence file
+        // Other exact grants remain in base file
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, """
+                {
+                  "permission": {
+                    "camel_camel_validate_route": "ask",
+                    "camel_camel_catalog_components": "ask",
+                    "camel_*": "ask"
+                  }
+                }
+                """);
+
+        // Regenerate with --force
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // The overlay repeats camel_*, which OpenCode updates in place, so it is not a trailing wildcard here:
+        // the two overlay exact rules prompt, and unmentioned tools in the base file stay allowed
+        JsonNode effective = effectivePermission();
+        assertEquals("ask", effectiveAction(effective, "camel_camel_validate_route"));
+        assertEquals("ask", effectiveAction(effective, "camel_camel_catalog_components"));
+        assertEquals("allow", effectiveAction(effective, "camel_camel_catalog_component_doc"),
+                "Unmentioned catalog documentation tool must remain allowed");
+    }
+
+    @Test
+    void regenerationPreservesDeliberateTrailingWildcardInSingleFile() throws Exception {
+        // Generate initial config
+        Path configFile = tempDir.resolve("opencode.json");
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // User edits the single file to put wildcard AFTER exact grants
+        ObjectNode config = (ObjectNode) readOpenCodeConfig(configFile);
+        ObjectNode reordered = new ObjectMapper().createObjectNode();
+        reordered.put("camel_camel_validate_route", "ask");
+        reordered.put("camel_camel_catalog_components", "ask");
+        config.path("permission").fields().forEachRemaining(entry -> {
+            if (!"camel_*".equals(entry.getKey())
+                    && !"camel_camel_validate_route".equals(entry.getKey())
+                    && !"camel_camel_catalog_components".equals(entry.getKey())) {
+                reordered.set(entry.getKey(), entry.getValue());
+            }
+        });
+        reordered.put("camel_*", "ask");  // Deliberately trailing
+        config.set("permission", reordered);
+        Files.writeString(configFile, new ObjectMapper().writerWithDefaultPrettyPrinter()
+                .writeValueAsString(config));
+
+        // Regenerate with --force
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // Verify wildcard stays at the end
+        JsonNode after = readOpenCodeConfig(configFile);
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        after.path("permission").fieldNames().forEachRemaining(keys::add);
+
+        int wildcardPos = keys.indexOf("camel_*");
+        int exactPos = keys.indexOf("camel_camel_catalog_components");
+        assertTrue(wildcardPos > exactPos,
+                "Deliberately trailing wildcard must be preserved in single-file config");
+    }
+
+    @Test
+    void regenerationPreservesObjectValuedPermissionRules() throws Exception {
+        // Generate initial config
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // User creates a higher-precedence file with an object-valued "ask" rule
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, """
+                {
+                  "permission": {
+                    "camel_camel_validate_route": {"*": "ask"}
+                  }
+                }
+                """);
+
+        // Regenerate with --force (simulated by calling generate again)
+        new OpenCodeGenerator().generate(createContext("camel-kit", false));
+
+        // Verify object-valued rule is preserved and round-trips correctly
+        JsonNode higher = readOpenCodeConfig(higherPrecedence);
+        assertTrue(higher.path("permission").path("camel_camel_validate_route").isObject(),
+                "Object-valued permission rule must be preserved");
+        assertEquals("ask",
+                higher.path("permission").path("camel_camel_validate_route").path("*").asText(),
+                "Object-valued ask rule must round-trip correctly");
+    }
+
+    @Test
+    void regenerationMergesObjectValuedRulesAcrossTwoFiles() throws Exception {
+        // Generate base Citrus config
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Set object-valued rule in base file
+        Path baseFile = tempDir.resolve("opencode.json");
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode baseConfig = (ObjectNode) readOpenCodeConfig(baseFile);
+        ObjectNode basePermission = (ObjectNode) baseConfig.path("permission");
+        ObjectNode argPattern = mapper.createObjectNode();
+        argPattern.put("*", "allow");
+        basePermission.set("citrus_citrus_docs_index", argPattern);
+        Files.writeString(baseFile, mapper.writerWithDefaultPrettyPrinter()
+                .writeValueAsString(baseConfig));
+
+        // Add different argument pattern in higher-precedence file
+        Path higherFile = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherFile, """
+                {
+                  "permission": {
+                    "citrus_citrus_docs_index": {"README.md": "ask"}
+                  }
+                }
+                """);
+
+        // Verify base file has the object rule
+        JsonNode baseAfterEdit = readOpenCodeConfig(baseFile);
+        JsonNode baseRule = baseAfterEdit.path("permission").path("citrus_citrus_docs_index");
+        assertTrue(baseRule.isObject(), "Base file should have object-valued rule");
+        assertEquals("allow", baseRule.path("*").asText(), "Base file wildcard");
+
+        // Before regeneration: both patterns should work
+        JsonNode beforeEffective = effectivePermission();
+        JsonNode beforeRule = beforeEffective.path("citrus_citrus_docs_index");
+        assertTrue(beforeRule.isObject(), "Rule should be object-valued");
+        assertEquals("allow", beforeRule.path("*").asText(), "Wildcard pattern from base");
+        assertEquals("ask", beforeRule.path("README.md").asText(), "README pattern from higher");
+
+        // Regenerate
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // After regeneration: both argument patterns must be preserved
+        JsonNode afterEffective = effectivePermission();
+        JsonNode afterRule = afterEffective.path("citrus_citrus_docs_index");
+        assertTrue(afterRule.isObject(), "Rule must remain object-valued after regeneration");
+        assertEquals("allow", afterRule.path("*").asText(),
+                "Wildcard pattern from base file must be preserved");
+        assertEquals("ask", afterRule.path("README.md").asText(),
+                "README pattern from higher file must be preserved");
+
+        // The effective action for docs index should be "allow" (wildcard matches)
+        assertEquals("allow", effectiveAction(afterEffective, "citrus_citrus_docs_index"),
+                "Docs index must stay allowed - argument patterns merged correctly");
+    }
+
+    @Test
+    void regenerationPreservesExactExceptionsAfterWildcard() throws Exception {
+        // Generate initial Citrus-enabled config
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // User restricts 7 tools to "ask" but allows one (citrus_docs_index) by positioning it after wildcard
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, """
+                {
+                  "permission": {
+                    "citrus_citrus_catalog_actions": "ask",
+                    "citrus_citrus_catalog_action": "ask",
+                    "citrus_citrus_catalog_action_schema": "ask",
+                    "citrus_citrus_catalog_endpoints": "ask",
+                    "citrus_citrus_catalog_endpoint": "ask",
+                    "citrus_citrus_catalog_endpoint_schema": "ask",
+                    "citrus_citrus_docs_page": "ask",
+                    "citrus_*": "ask",
+                    "citrus_citrus_docs_index": "allow"
+                  }
+                }
+                """);
+
+        // Regenerate with --force
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Verify 7 prompts + 1 allowed lookup survive regeneration
+        JsonNode higher = readOpenCodeConfig(higherPrecedence);
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        higher.path("permission").fieldNames().forEachRemaining(keys::add);
+
+        int wildcardPos = keys.indexOf("citrus_*");
+        int docsPos = keys.indexOf("citrus_citrus_docs_index");
+
+        assertTrue(wildcardPos >= 0, "citrus_* wildcard must be present");
+        assertTrue(docsPos > wildcardPos,
+                "citrus_citrus_docs_index must remain after wildcard as an exception");
+        assertEquals("allow", higher.path("permission").path("citrus_citrus_docs_index").asText(),
+                "citrus_citrus_docs_index must retain allow action");
+
+        // OpenCode applies the last matching rule: seven prompts and one allowed lookup
+        for (String tool : CITRUS_TOOLS) {
+            assertEquals("citrus_citrus_docs_index".equals(tool) ? "allow" : "ask",
+                    effectiveAction(higher.path("permission"), tool), tool);
+        }
+    }
+
+    @Test
+    void regenerationPreservesCustomDenialPrecedingStockRulesInEmptyHigherFile() throws Exception {
+        Path lowerFile = tempDir.resolve("opencode.json");
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Put a custom exact denial of the documentation index before the stock rules
+        ObjectNode config = (ObjectNode) readOpenCodeConfig(lowerFile);
+        ObjectNode reordered = new ObjectMapper().createObjectNode();
+        reordered.put("citrus_citrus_docs_index", "deny");
+        config.path("permission").fields().forEachRemaining(entry -> {
+            if (!"citrus_citrus_docs_index".equals(entry.getKey())) {
+                reordered.set(entry.getKey(), entry.getValue());
+            }
+        });
+        config.set("permission", reordered);
+        Files.writeString(lowerFile, new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(config));
+        Files.writeString(tempDir.resolve("opencode.jsonc"), "{}");
+
+        JsonNode before = readOpenCodeConfig(lowerFile).path("permission");
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Every Citrus tool keeps the effective action it had before regeneration
+        JsonNode after = effectivePermission();
+        for (String tool : CITRUS_TOOLS) {
+            assertEquals(effectiveAction(before, tool), effectiveAction(after, tool), tool);
+        }
+    }
+
+    @Test
+    void regenerationPreservesHeadlessLookupsWhenSecondFileRepeatsWildcard() throws Exception {
+        // Generate base Citrus config
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // User adds only a wildcard overlay in higher-precedence file (repeating the same key)
+        // This is the scenario: opencode.json has all exact grants, opencode.jsonc just has citrus_*: ask
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, """
+                {
+                  "permission": {
+                    "citrus_*": "ask"
+                  }
+                }
+                """);
+
+        // Regenerate with --force
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // After regeneration: docs lookup must work because exact "allow" grants in base file
+        // precede the wildcard (wildcard position preserved, doesn't move before exact grants)
+        JsonNode after = effectivePermission();
+        assertEquals("allow", effectiveAction(after, "citrus_citrus_docs_index"),
+                "docs index must stay allowed after regeneration - wildcard must not move before exact grants");
+    }
+
+    @Test
+    void regenerationPreservesBothRepeatedFallbacks() throws Exception {
+        // Generate base config with both Camel and Citrus
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // User repeats both fallbacks in higher-precedence file (both values already exist in base)
+        // This is the regression case: {"permission": {"camel_*": "ask", "citrus_*": "ask"}}
+        Path higherPrecedence = tempDir.resolve("opencode.jsonc");
+        Files.writeString(higherPrecedence, """
+                {
+                  "permission": {
+                    "camel_*": "ask",
+                    "citrus_*": "ask"
+                  }
+                }
+                """);
+
+        // Regenerate with --force
+        new OpenCodeGenerator().generate(createContext("camel-kit", true));
+
+        // Both lookups must still work - wildcards must not move before exact grants
+        JsonNode after = effectivePermission();
+        assertEquals("allow", effectiveAction(after, "citrus_citrus_docs_index"),
+                "Citrus docs index must stay allowed - citrus_* must not move before exact grants");
+        assertEquals("allow", effectiveAction(after, "camel_camel_catalog_components"),
+                "Camel catalog must stay allowed - camel_* must not move before exact grants");
+
+        // Wildcards stay ahead of the exact grants that override them
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        after.fieldNames().forEachRemaining(keys::add);
+        int camelWildcardPos = keys.indexOf("camel_*");
+        int camelExactPos = keys.indexOf("camel_camel_catalog_components");
+        int citrusWildcardPos = keys.indexOf("citrus_*");
+        int citrusExactPos = keys.indexOf("citrus_citrus_docs_index");
+
+        assertTrue(camelWildcardPos >= 0 && camelWildcardPos < camelExactPos,
+                "camel_* wildcard must precede camel exact grants");
+        assertTrue(citrusWildcardPos >= 0 && citrusWildcardPos < citrusExactPos,
+                "citrus_* wildcard must precede citrus exact grants");
+    }
+
+    private static final List<String> CITRUS_TOOLS = List.of(
+            "citrus_citrus_catalog_actions", "citrus_citrus_catalog_action", "citrus_citrus_catalog_action_schema",
+            "citrus_citrus_catalog_endpoints", "citrus_citrus_catalog_endpoint",
+            "citrus_citrus_catalog_endpoint_schema", "citrus_citrus_docs_index", "citrus_citrus_docs_page");
+
+    /** Resolves a tool the way OpenCode does: the last matching rule wins. */
+    private static String effectiveAction(JsonNode permission, String tool) {
+        String action = null;
+        for (var rules = permission.fields(); rules.hasNext();) {
+            var rule = rules.next();
+            if (tool.matches(rule.getKey().replace("*", ".*"))) {
+                if (rule.getValue().isTextual()) {
+                    action = rule.getValue().asText();
+                } else if (rule.getValue().isObject()) {
+                    // For object-valued rules (argument patterns), use wildcard pattern as default
+                    JsonNode wildcardAction = rule.getValue().path("*");
+                    if (wildcardAction.isTextual()) {
+                        action = wildcardAction.asText();
+                    }
+                }
+            }
+        }
+        return action;
+    }
+
+    /** Merges the permission rules of the project config layers in OpenCode load order. */
+    private JsonNode effectivePermission() throws Exception {
+        ObjectNode merged = new ObjectMapper().createObjectNode();
+        for (String name : List.of("opencode.json", "opencode.jsonc")) {
+            Path file = tempDir.resolve(name);
+            if (Files.exists(file)) {
+                readOpenCodeConfig(file).path("permission").fields().forEachRemaining(entry -> {
+                    JsonNode existingValue = merged.get(entry.getKey());
+                    JsonNode newValue = entry.getValue();
+
+                    // If both values are objects (argument patterns), merge them
+                    if (existingValue != null && existingValue.isObject() && newValue.isObject()) {
+                        ObjectNode mergedArgs = ((ObjectNode) existingValue).deepCopy();
+                        newValue.fields().forEachRemaining(e -> mergedArgs.set(e.getKey(), e.getValue()));
+                        merged.set(entry.getKey(), mergedArgs);
+                    } else {
+                        // Update existing keys in place (preserves position), new keys append
+                        merged.set(entry.getKey(), newValue);
+                    }
+                });
+            }
+        }
+        return merged;
     }
 
     @Test

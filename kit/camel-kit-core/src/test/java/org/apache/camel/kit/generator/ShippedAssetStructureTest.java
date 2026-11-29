@@ -273,6 +273,26 @@ class ShippedAssetStructureTest {
                 assertFalse(Files.exists(ctx.projectDir().resolve(legacyCommands)),
                         agentName + " must not generate command scaffolding");
             }
+            String skills = ctx.agent().skillsDirectory() + "/";
+            assertGeneratedContains(ctx, agentName, skills + "camel-execute/SKILL.md",
+                    "for Execute Step 3.5 and return the structured verification report");
+            assertGeneratedContains(ctx, agentName, skills + "camel-verify/SKILL.md", "Execute Step 3.5",
+                    "standalone troubleshooting", agentName.equals("codex") ? "`$camel-debug`" : "`/camel-debug`");
+            assertGeneratedContains(ctx, agentName, skills + "camel-verify/guides/verify-loop.md", "`camel-verify`");
+            assertGeneratedContains(ctx, agentName, skills + "camel-citrus/SKILL.md", "camel-test/SKILL.md");
+            assertGeneratedContains(ctx, agentName, skills + "camel-test/SKILL.md",
+                    "guides/route-analysis.md", "guides/test-generation.md", "guides/test-runner.md");
+            assertGeneratedContains(ctx, agentName, skills + "camel-validate/SKILL.md",
+                    "The publish-validation command chooses the final report path",
+                    "The project baseline applies in both invocation modes",
+                    "Write only the draft",
+                    "Project check: `" + TEST_COMMAND_PREFIX + " doc publish-validation --project . --input <draft>`",
+                    "explicit ID: `" + TEST_COMMAND_PREFIX + " doc publish-validation --project . --input <draft> --pipeline <PIPELINE_ID>`");
+            assertGeneratedContains(ctx, agentName, skills + "camel-prototype/SKILL.md",
+                    "examples/copy.camel.yaml.template", "examples/order.txt", "camel-brainstorm/SKILL.md");
+            assertTrue(
+                    Files.isRegularFile(ctx.skillsDir().resolve("camel-prototype/examples/copy.camel.yaml.template")));
+            assertTrue(Files.isRegularFile(ctx.skillsDir().resolve("camel-prototype/examples/order.txt")));
             assertGeneratedContextAuthority(agentName, ctx);
             assertGeneratedMigrationOperationsGuides(agentName, ctx);
             assertGeneratedMarkdownResolvesCommandPrefix(agentName, ctx);
@@ -642,7 +662,7 @@ class ShippedAssetStructureTest {
             assertContainsAll(verify, agentName + " camel-verify verify-loop trait",
                     "enumerate each validated regular test path",
                     "fixed discrete argv",
-                    "`camel`, `test`, `run`, `<path>...`",
+                    "selected by `camel-test/guides/test-runner.md`",
                     "never expand a loaded glob");
             assertFalse(verify.contains("*.it.yaml"),
                     "Claude verify trait must not reintroduce a shell-expanded test glob");

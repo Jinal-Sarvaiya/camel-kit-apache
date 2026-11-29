@@ -61,21 +61,111 @@ class SkillPackCompilerTest {
             """;
 
     @Test
-    void defaultCatalogPreservesPublicCommandsInternalSkillsAndCoreResources() throws Exception {
+    void defaultCatalogPreservesSkillClassificationAndCoreResources() throws Exception {
         var catalog = SkillCatalog.bundled();
         WorkflowManifest workflow = catalog.manifest().workflow();
         assertEquals(WorkflowManifestLoader.load(WorkflowManifestLoader.DEFAULT_RESOURCE), workflow);
-        assertEquals(Set.of("camel-start", "camel-brainstorm", "camel-plan", "camel-migrate", "camel-execute",
-                "camel-validate", "camel-debug", "camel-ship", "camel-knowledge"),
-                workflow.generatedCommandStubs().stream().map(c -> c.name()).collect(Collectors.toSet()));
-        assertEquals(Set.of("camel-test", "camel-design", "camel-implement", "camel-verify"), workflow.skills().stream()
-                .filter(s -> "internal".equals(s.status())).map(s -> s.name()).collect(Collectors.toSet()));
+        var skillsByStatus = workflow.skills().stream().collect(Collectors.groupingBy(
+                WorkflowManifest.WorkflowSkill::status,
+                Collectors.mapping(WorkflowManifest.WorkflowSkill::name, Collectors.toSet())));
+        assertEquals(Map.of(
+                "router", Set.of("camel-start"),
+                "pipeline",
+                Set.of("camel-brainstorm", "camel-migrate", "camel-plan", "camel-execute", "camel-validate"),
+                "standalone", Set.of("camel-debug", "camel-ship", "camel-knowledge", "camel-prototype", "camel-citrus"),
+                "internal", Set.of("camel-design", "camel-implement", "camel-test", "camel-verify")), skillsByStatus);
+        var publicSkills = workflow.skills().stream().filter(skill -> !"internal".equals(skill.status()))
+                .map(WorkflowManifest.WorkflowSkill::name).collect(Collectors.toSet());
+        assertEquals(publicSkills, workflow.generatedCommandStubs().stream()
+                .map(WorkflowManifest.WorkflowCommand::name).collect(Collectors.toSet()));
+        assertEquals(publicSkills, workflow.commands().stream().filter(WorkflowManifest.WorkflowCommand::userFacing)
+                .map(WorkflowManifest.WorkflowCommand::skill).collect(Collectors.toSet()));
+        assertEquals(Set.of("camel-start"),
+                workflow.skills().stream().filter(WorkflowManifest.WorkflowSkill::userInvocable)
+                        .map(WorkflowManifest.WorkflowSkill::name).collect(Collectors.toSet()));
         assertEquals("camel-validate/SKILL.md",
                 catalog.manifest().contributions().get("step/validate/report/timestamp").path());
-        assertTrue(content(catalog, "camel-validate/SKILL.md").contains("Use the current date and time"));
+        assertTrue(content(catalog, "camel-validate/SKILL.md")
+                .contains("The publish-validation command chooses the final report path"));
         assertFalse(content(catalog, "camel-start/SKILL.md").contains("<!-- camel-kit:step"));
         assertArrayEquals(Files.readAllBytes(Path.of("src/main/resources/skills/shared/iron-laws.md")),
                 catalog.open("shared/iron-laws.md").readAllBytes());
+    }
+
+    @Test
+    void directTasksAndTheirWorkflowCallersUseTheSameBundledImplementations() throws Exception {
+        var catalog = SkillCatalog.bundled();
+        var bindings = catalog.manifest().contributions();
+        var tasks = Set.of("camel-citrus", "camel-prototype", "camel-debug", "camel-knowledge", "camel-validate",
+                "camel-test", "camel-implement", "camel-design", "camel-verify");
+        for (var skill : catalog.manifest().workflow().skills()) {
+            String owner = tasks.contains(skill.name()) ? "developer-tasks" : "core";
+            assertEquals(owner, bindings.get("skill/" + skill.name()).pack(), skill.name());
+            for (String file : catalog.paths()) {
+                if (file.startsWith(skill.name() + "/guides/")) {
+                    assertEquals(owner, bindings.get("resource/" + file).pack(), file);
+                }
+            }
+        }
+        assertEquals(List.of("core", "developer-tasks"), catalog.manifest().packs());
+        assertArrayEquals(SkillPackCompiler.compile(getClass().getClassLoader(), List.of()),
+                SkillPackCompiler.compile(getClass().getClassLoader(), List.of("developer-tasks")));
+        assertTrue(bindings.get("skill/camel-citrus").requires().contains("skill/camel-test"));
+        assertTrue(bindings.get("skill/camel-execute").requires().containsAll(
+                List.of("skill/camel-test", "skill/camel-verify", "skill/camel-validate")));
+        String router = content(catalog, "camel-start/SKILL.md");
+        assertFalse(router.contains("camel-prototype"));
+        assertFalse(router.contains("camel-citrus"));
+        assertTrue(bindings.get("skill/camel-prototype").requires().contains("skill/camel-brainstorm"));
+    }
+
+    @Test
+    void selectedPackSuppliesItsOwnSkillTreeAndCannotBorrowAnotherModulesFiles() throws Exception {
+        Path own = pack("team", "requires: [core]\nskillTrees: [camel-inspect]");
+        Path skill = Files.createDirectories(own.resolve("skills/camel-inspect"));
+        Files.writeString(skill.resolve("SKILL.md"),
+                "---\n{name: camel-inspect, description: Inspect an integration., user_invocable: true}\n---\nTree instructions.\n");
+        Files.writeString(skill.resolve("example.txt"), "from team");
+        try (var loader = loader(distribution(own, "team"))) {
+            var catalog = SkillCatalog.load(loader);
+            assertEquals("from team", content(catalog, "camel-inspect/example.txt"));
+            assertTrue(content(catalog, "camel-inspect/SKILL.md").contains("\nuser_invocable: true\n"));
+            assertEquals("team", catalog.manifest().contributions().get("skill/camel-inspect").pack());
+            assertTrue(content(catalog, "camel-start/SKILL.md").contains("/camel-inspect"));
+        }
+        Path missing = pack("empty", "skillTrees: [camel-validate]");
+        try (var loader = loader(missing)) {
+            var error = assertThrows(IOException.class, () -> SkillPackCompiler.compile(loader, List.of("empty")));
+            assertTrue(error.getMessage().contains("empty: missing skill tree camel-validate"), error::getMessage);
+        }
+        Path duplicate = pack("dup", "skillTrees: [camel-inspect, camel-inspect]");
+        Path tree = Files.createDirectories(duplicate.resolve("skills/camel-inspect"));
+        Files.copy(skill.resolve("SKILL.md"), tree.resolve("SKILL.md"));
+        try (var loader = loader(duplicate)) {
+            var error = assertThrows(IOException.class, () -> SkillPackCompiler.compile(loader, List.of("dup")));
+            assertTrue(error.getMessage().contains("conflicts with dup: skill/camel-inspect"), error::getMessage);
+        }
+    }
+
+    @Test
+    void compilerReportsSkillDirectoriesOmittedByThePackSelection() throws Exception {
+        Path module = pack("team", "requires: [core]");
+        Path extra = module.resolve(SkillPack.directory("extra") + "pack.yaml");
+        Files.createDirectories(extra.getParent());
+        Files.writeString(extra, "id: extra\nschema: 1\nrequires: [core]\nskillTrees: [camel-inspect]\n");
+        Path skills = module.resolve("skills");
+        Files.writeString(Files.createDirectories(skills.resolve("camel-inspect")).resolve("SKILL.md"), SKILL);
+        Files.createDirectories(skills.resolve("forgotten-guides"));
+        Path output = temp.resolve("selected.zip");
+
+        String team = assertJava(0, module, temp, SkillPackCompiler.class.getName(), output.toString(), "team");
+        assertTrue(team.contains("Skipping skills/camel-inspect"), team);
+        assertTrue(team.contains("Skipping skills/forgotten-guides"), team);
+
+        String both = assertJava(0, module, temp, SkillPackCompiler.class.getName(), output.toString(), "team,extra");
+        assertFalse(both.contains("Skipping skills/camel-inspect"), both);
+        assertEquals(1, both.lines().filter(line -> line.contains("Skipping skills/forgotten-guides")
+                && line.contains("skillTrees")).count(), both);
     }
 
     @Test
@@ -117,7 +207,10 @@ class SkillPackCompilerTest {
         Path pack = pack("small", "requires: [core]\nexclude: [" + guide + "]");
         try (var loader = loader(pack)) {
             var error = assertThrows(IOException.class, () -> SkillPackCompiler.compile(loader, List.of("small")));
-            assertTrue(error.getMessage().contains("core: "), error::getMessage);
+            assertTrue(
+                    error.getMessage()
+                            .contains("developer-tasks: resource/camel-design/guides/resilience-interview.md"),
+                    error::getMessage);
             assertTrue(error.getMessage().contains("requires missing contribution " + guide), error::getMessage);
             assertTrue(error.getMessage().contains("small: " + guide), error::getMessage);
         }
@@ -294,7 +387,7 @@ class SkillPackCompilerTest {
                 core.version(), core.description(), core.commands(), core.skills(),
                 core.stages(), artifacts, core.mcpServers(), core.websiteReference());
         WorkflowManifestValidator.validateOrThrow(workflow);
-        var overlay = new SkillPack("team", 1, List.of("core"), Map.of(), Map.of(), List.of(key));
+        var overlay = new SkillPack("team", 1, List.of("core"), Map.of(), Map.of(), List.of(key), List.of());
         var original
                 = new SkillPack.Declaration(
                         "core", key, new SkillPack.Entry(1, "entry.md", null, List.of(), null, List.of()));
@@ -823,7 +916,7 @@ class SkillPackCompilerTest {
                 String validate = content(catalog, "camel-validate/SKILL.md");
                 assertTrue(validate.indexOf("## Validation Report\n") < validate.indexOf(REVIEW));
                 assertTrue(validate.indexOf(REVIEW) < validate.indexOf("### Report Format"));
-                assertFalse(validate.contains("Use the current date and time for the timestamped filename"));
+                assertFalse(validate.contains("The publish-validation command chooses the final report path"));
             }
         }
 
@@ -1362,7 +1455,8 @@ class SkillPackCompilerTest {
             assertTrue(paragraphs.get(protocol - 3).contains("hook --id " + COVERAGE));
             assertTrue(paragraphs.get(protocol - 2).startsWith(REVIEW));
             assertTrue(paragraphs.get(protocol - 1).contains("hook --id " + second));
-            assertTrue(paragraphs.get(protocol + 1).startsWith("Use the current date and time"));
+            assertTrue(paragraphs.get(protocol + 1)
+                    .startsWith("The publish-validation command chooses the final report path"));
             String pathHelp = "open `request.implementation` relative to the host's installed skills directory";
             assertTrue(stage.contains(pathHelp));
             assertEquals(stage.indexOf(pathHelp), stage.lastIndexOf(pathHelp));

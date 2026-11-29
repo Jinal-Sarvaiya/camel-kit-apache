@@ -88,16 +88,43 @@ commands:
     description: "Ad-hoc troubleshooting for broken Camel routes outside of a pipeline run."
     standalone: true
     chained: false
+  - name: camel-citrus
+    aliases: [citrus]
+    skill: camel-citrus
+    generated_stub: true
+    user_facing: true
+    tier: utility
+    description: "Author and optionally run Citrus integration tests for selected Camel routes."
+    standalone: true
+    chained: false
+  - name: camel-prototype
+    aliases: [prototype]
+    skill: camel-prototype
+    generated_stub: true
+    user_facing: true
+    tier: utility
+    description: "Try a runnable Camel integration sample before starting a design."
+    standalone: true
+    chained: false
   - name: camel-verify
     aliases: [verify]
     skill: camel-verify
     generated_stub: false
     user_facing: false
     tier: internal
-    description: "Build, test, diagnose, and fix a Camel application iteratively."
+    description: "Internal runtime verification for camel-execute. Builds and tests the generated integration and reports the result to Execute."
     standalone: false
     chained: true
 
+# Classify each core skill by the task a developer can start with it.
+#   router: selects the workflow for a request whose next stage is undecided.
+#   pipeline: performs a stage of the manual pipeline (design, plan, execute, validate)
+#             that a developer can enter directly with its inputs or reach by handoff.
+#   standalone: delivers a result independently of the manual pipeline, even when a stage also uses it.
+#   internal: supplies guides or performs work whose inputs and result belong to a calling workflow.
+# A public skill names its user_facing command in generated_command. Internal skills use null.
+# Only the core router sets user_invocable in its source frontmatter to true. Each host exposes
+# public commands through native skills or stubs. Its picker may also list installed internal guides.
 skills:
   - name: camel-start
     user_invocable: true
@@ -125,7 +152,7 @@ skills:
     user_invocable: false
     status: pipeline
     generated_command: camel-execute
-    requires: [skill/camel-knowledge]
+    requires: [skill/camel-knowledge, skill/camel-test, skill/camel-implement, skill/camel-verify, skill/camel-validate]
   - name: camel-validate
     user_invocable: false
     status: pipeline
@@ -142,6 +169,17 @@ skills:
     user_invocable: false
     status: standalone
     generated_command: camel-debug
+  - name: camel-citrus
+    user_invocable: false
+    status: standalone
+    generated_command: camel-citrus
+    requires: [skill/camel-test]
+  - name: camel-prototype
+    user_invocable: false
+    status: standalone
+    generated_command: camel-prototype
+    requires: [skill/camel-brainstorm, resource/camel-prototype/examples/copy.camel.yaml.template, resource/camel-prototype/examples/order.txt,
+               resource/camel-prototype/examples/README.md.template]
   - name: camel-verify
     user_invocable: false
     status: internal

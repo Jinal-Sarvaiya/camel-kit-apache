@@ -1,8 +1,8 @@
 # Camel-Kit Command Reference
 
-This document is the reference for all Camel-Kit commands: the `camel-kit` CLI, slash commands used inside most AI coding assistants, and native project skills used by Codex CLI and GitHub Copilot CLI.
+This guide covers the `camel-kit` CLI and the skills you can invoke in your coding assistant.
 
-The `--ai bob2` target exposes the nine public workflows through native skills:
+The `--ai bob2` target exposes the eleven public workflows through native skills:
 `$camel-*` in Bob Shell and `/camel-*` in Bob IDE. Legacy command stubs remain
 installed for compatibility.
 See [Bob Shell setup and upgrading existing workspaces](user-guide.md#bob-shell-202)
@@ -13,6 +13,7 @@ retains its single CLI invocation with the supplied options.
 
 - [CLI Commands](#cli-commands)
   - [camel-kit init](#camel-kit-init)
+  - [camel-kit target](#camel-kit-target)
   - [camel-kit doctor](#camel-kit-doctor)
   - [camel-kit graph](#camel-kit-graph)
   - [camel-kit doc](#camel-kit-doc)
@@ -26,8 +27,11 @@ retains its single CLI invocation with the supplied options.
   - [/camel-migrate](#camel-migrate)
   - [/camel-validate](#camel-validate)
   - [/camel-ship](#camel-ship)
+  - [/camel-knowledge](#camel-knowledge)
   - [/camel-debug](#camel-debug)
-  - [/camel-verify (internal)](#camel-verify)
+  - [/camel-citrus](#camel-citrus)
+  - [/camel-prototype](#camel-prototype)
+  - [camel-verify (internal)](#camel-verify)
 - [Command Cheat Sheet](#command-cheat-sheet)
 
 ---
@@ -149,7 +153,7 @@ Prerequisites:
   Java 17+          ✓ (21.0.3)
   JBang             ✓ (0.136.0)
   Camel JBang       ✓ (4.18.1)
-  Camel test plugin ✗ (not found — runtime verification will skip Citrus test phase)
+  Camel test plugin ✗ (not found — use the pinned Citrus JBang runner for test verification)
 ```
 
 The check is non-blocking -- it warns but never fails the init. Design and planning work without Camel JBang; only execution and verification need it.
@@ -205,6 +209,7 @@ Any property from `distribution.properties` can be overridden at layers 2 or 3. 
 | `springboot.bom.version` | `4.22.1` | Spring Boot BOM version |
 | `camel.quarkus.version` | `4.18.3` | Apache Camel version for Quarkus projects |
 | `quarkus.platform.version` | `3.33.3.2` | Quarkus platform BOM version |
+| `maven.dependency.plugin.version` | See `distribution.properties` | Maven Dependency Plugin version used to recover a BOM-only application's Camel core from a JSON dependency tree |
 | `camel.mcp.version` | See `distribution.properties` | Camel MCP server version |
 | `knowledge.mcp.group-id` | `io.github.luigidemasi` | Group of the pinned Knowledge runner; use `org.apache.camel` with migrated builds |
 | `knowledge.mcp.version` | `0.0.2` | Knowledge MCP server version |
@@ -260,6 +265,15 @@ For OpenAI Codex CLI, Camel-Kit generates `AGENTS.md`, native project skills und
 For GitHub Copilot CLI, Camel-Kit also generates `.github/copilot-instructions.md`, project skills under `.github/skills/`, custom agents under `.github/agents/`, and a conservative `.github/hooks/camel-kit-safety.json` hook that denies destructive or secret-sensitive shell commands while leaving normal Copilot permission prompts intact. Copilot users should start by asking Copilot to "Use the `/camel-start` skill." Run `/skills list` to inspect available project skills.
 
 For Pi, Camel-Kit generates `AGENTS.md`, project skills under `.pi/skills/`, prompt templates under `.pi/prompts/`, `.mcp.json` for `pi-mcp-adapter`, and `.pi/extensions/camel-kit-guard.ts` plus a JSON guard policy. Install the adapter with `pi install npm:pi-mcp-adapter@2.11.0`, trust the project with `/trust`, then run `/skill:camel-start`. Headless checks must use `pi -a`.
+
+### camel-kit target
+
+`camel-kit target` prints the current application profile as JSON. Add `--migration` to use the destination
+selected in `target.*` in the workspace configuration. Use `--project-dir` to select the workspace.
+`--pom-template` prints the Maven template with runtime coordinates filled in. To check a generated
+application, supply `--check-effective-pom <xml>`, `--check-catalog <json>`, or both. For a transitive core
+dependency, add `--dependency-tree <json>` from the same Maven module to the effective-POM check. Keep all evidence inside the workspace. Incomplete checks exit with status 1. Invalid option combinations exit with status 2. The Camel JBang plugin exposes the same options under
+`camel kit target`. See [target selection](modules/ROOT/pages/migration.adoc#target-profile).
 
 ### camel-kit doctor
 
@@ -501,6 +515,7 @@ camel-kit doc <subcommand> [options]
 | Subcommand | Description |
 |------------|-------------|
 | `init --by <skill> [--from <source>] <file>` | Add generation frontmatter; omit `--from` for root artifacts |
+| `publish-validation --project <root> --input <draft> [--pipeline <id>]` | Move a completed `docs/validation-report-draft-<name>.md` to a fresh timestamped report or the explicitly selected pipeline report |
 | `check <file>` | Query document staleness status — outputs JSON to stdout |
 | `stale --reason "..." [--cascade] <file>` | Mark a document as stale |
 | `unstale <file>` | Clear staleness from a document |
@@ -601,13 +616,16 @@ camel-kit doc unstale docs/camel-kit/001-order-processing/implementation-plan.md
 
 ## Slash Commands
 
-These commands are used inside your AI coding assistant after project initialization. The entry point is `/camel-start`, which routes to the right pipeline skill. Skills are organized into tiers:
+Start with `/camel-start` to route a request, or invoke any of the eleven public skills directly.
+The examples below use slash commands. See the [entry points for each assistant](modules/ROOT/pages/agents.adoc#entry-points)
+for Bob Shell and Codex `$camel-*` mentions, Pi `/skill:camel-*` commands and other native forms.
 
-The machine-readable source of truth for command names, generated stubs, skill visibility, pipeline stages, transitions, artifacts, and MCP tool filters is `kit/camel-kit-core/src/main/resources/workflow/camel-kit-workflow.yaml`. Command generation and Doctor read the effective workflow from the built skill catalog. Update the core workflow YAML before changing this reference text or the corresponding core skill frontmatter.
+The [core workflow manifest](../kit/camel-kit-core/src/main/resources/workflow/camel-kit-workflow.yaml) defines the classification. Command generation and
+Doctor use the effective workflow from the built skill catalog.
 
-**Tier 1 — Pipeline:** `/camel-brainstorm`, `/camel-migrate`, `/camel-plan`, `/camel-execute`, `/camel-validate` — five skills implementing a four-stage pipeline, with brainstorm and migrate as alternative Design-stage entries. Invoke them via the `/camel-start` decision tree or directly via slash command.
+**Tier 1 — Pipeline:** `/camel-brainstorm`, `/camel-migrate`, `/camel-plan`, `/camel-execute`, `/camel-validate` — five skills implementing a four-stage pipeline, with brainstorm and migrate as alternative Design-stage entries. Invoke them via the `/camel-start` decision tree or directly with the inputs for that stage.
 
-**Tier 2 — Standalone utilities:** `/camel-ship`, `/camel-knowledge`, `/camel-debug` — can be invoked at any point. Ship delegates to a separate local controller and does not use the manual pipeline state as its run state.
+**Tier 2 — Standalone utilities:** `/camel-ship`, `/camel-knowledge`, `/camel-debug`, `/camel-citrus`, `/camel-prototype` — can be invoked at any point. Ship delegates to a separate local controller and does not use the manual pipeline state as its run state.
 
 **Internal skill libraries:** `camel-implement`, `camel-verify`, `camel-test`, `camel-design` — invoked automatically by pipeline skills, using isolated subagents where supported and same-session execution otherwise. Not exposed as direct slash-command stubs.
 
@@ -777,7 +795,7 @@ first. Markdown-only plans remain supported for older artifacts.
    - **Code quality review** -- checks constitution rules, security, and anti-patterns
    - If review fails, the implementer fixes and re-submits until both reviews pass
 4. **Cross-cutting review** -- after all tasks complete, reviews all generated routes together for consistency
-5. **Verification phase** -- dispatches `/camel-verify` internally (build, Citrus tests, report). Verification failures are reported but do not block completion
+5. **Verification phase** -- dispatches `camel-verify` internally (build, Citrus tests, report). Verification failures are reported but do not block completion
 6. **Completion summary** -- writes the execution report and reports task, review, and verification outcomes
 
 After `/camel-execute` completes, the pipeline continues to `/camel-validate` as the final quality gate.
@@ -793,12 +811,12 @@ After `/camel-execute` completes, the pipeline continues to `/camel-validate` as
 
 **Orchestrated internal skills:**
 
-During execution, `/camel-execute` dispatches these internal skills as needed. They are never invoked directly by the user:
+During execution, `/camel-execute` supplies the context for three internal helpers.
 
 | Internal Skill | Role |
 |---|---|
 | `camel-implement` | Generate Camel YAML DSL routes from the approved design spec and implementation plan |
-| `/camel-verify` | Runtime verification loop: build, start, diagnose errors, apply fixes |
+| `camel-verify` | Runtime verification loop: build, start, diagnose errors, apply fixes |
 | `camel-test` | Generate Citrus integration tests |
 
 ---
@@ -962,8 +980,8 @@ Migration questions use one `[Concern N of M]` or `[Clarification N of M]` block
 **When to use:** After `/camel-execute` completes, or whenever generated routes need quality validation outside a controller-owned Ship run.
 
 **Produces:**
-- Pipeline-scoped report at `docs/camel-kit/<PIPELINE_ID>/validation-report.md` when pipeline context exists
-- Timestamped project-scoped report at `docs/validation-report-YYYY-MM-DD_HH-mm.md` when no pipeline exists
+- Pipeline-scoped report at `docs/camel-kit/<PIPELINE_ID>/validation-report.md` for an explicit ID or Execute handoff
+- UTC-timestamped project-scoped report at `docs/validation-report-YYYY-MM-DD_HH-mm.md` for a bare direct call, including during an active migration
 - Categorized findings: PASS / FAIL / WARN per quality dimension
 - Constitution compliance check (all 8 rules)
 - Recommendations for priority fixes
@@ -1097,6 +1115,43 @@ GitHub Copilot CLI now uses its native `.github/skills/` surface exclusively. Ol
 
 ---
 
+### /camel-knowledge
+
+**Purpose:** Answer factual Apache Camel questions using the Knowledge MCP server.
+
+**When to use:** Look up a component, release, migration guide, issue or security advisory. Brainstorm and Execute also use this skill during a pipeline.
+
+**Produces:** An answer with sources for the findings.
+
+**Example:** `/camel-knowledge Which options does the Kafka component support?`
+
+---
+
+### /camel-citrus
+
+**Purpose:** Author or run Citrus integration tests for a selected route.
+
+**When to use:** Supply the route, expected behavior and permitted services to test an existing project.
+
+**Produces:** Test files and fixtures. A requested run also returns the observed result.
+
+**Example:** `/camel-citrus test the orders route with an empty order`
+
+---
+
+### /camel-prototype
+
+**Purpose:** Try a runnable Camel route before starting a design.
+
+**When to use:** Explore a concrete input and expected result. Ask to run it when ready.
+
+**Produces:** A sample route, input, local setup and a README with the run command and observed results.
+Use `/camel-prototype continue` to take the saved sample into Brainstorm in this or a later session.
+
+**Example:** `/camel-prototype copy an order file to an outbox`
+
+---
+
 ### /camel-debug
 
 **Purpose:** Ad-hoc troubleshooting for broken Camel routes outside of a pipeline run. Follows a structured STOP → PRESERVE → DIAGNOSE → FIX → GUARD workflow.
@@ -1121,7 +1176,7 @@ GitHub Copilot CLI now uses its native `.github/skills/` surface exclusively. Ol
 4. **FIX** -- explain the proposed fix, apply minimal targeted changes, and verify the fix resolves the issue. A direct user request to fix authorizes normal in-scope repair; a diagnosis-only request pauses for approval before changing files. Up to 5 fix attempts are allowed before escalating.
 5. **GUARD** -- suggest a preventive measure (test, validation rule, CI check) to prevent recurrence.
 
-**Error classification:** Reuses the same structured error taxonomy as `/camel-verify`:
+**Error classification:** Reuses the same structured error taxonomy as `camel-verify`:
 
 | Category | Examples | Fix Target |
 |---|---|---|
@@ -1140,26 +1195,20 @@ Normal actions independently selected by the shipped debug workflow from validat
 
 ---
 
-### /camel-verify
+### camel-verify
 
-> **Internal skill** -- dispatched automatically by `/camel-execute`. Not intended for standalone use. For quality checks after the pipeline completes, use `/camel-validate`.
-
-**Purpose:** Runtime verification feedback loop that builds, starts, diagnoses errors, applies fixes, and retries until the application runs correctly or the iteration limit is reached.
-
-**When to use:** This skill is invoked internally by `/camel-execute` during its verification phase. Users should not run it directly; use `/camel-validate` for post-pipeline quality validation.
+`/camel-execute` supplies the generated application and tests to `camel-verify` and incorporates its build and
+test results into the execution report. For a broken route outside Execute, use `/camel-debug`.
+For a static quality check, use `/camel-validate`.
 
 **Produces:**
 - Verification report (printed to console)
 - Fixes applied to project files (pom.xml, route YAML, properties, etc.)
 
-**Example:**
-
-No direct user invocation. `/camel-execute` dispatches this skill internally during its verification phase.
-
 **How it works (3-phase loop):**
 
 1. **Build Verification** -- compiles Spring Boot and Quarkus projects with `./mvnw`; Camel Main runs its startup smoke test instead. Classifies failures and auto-fixes missing dependencies/version conflicts or routes to internal implementation/validation handling. Up to 15 iterations.
-2. **Test Verification** -- runs Citrus integration tests via `camel test run`. Citrus tests are self-contained: Testcontainers start external services, `camel:jbang:run` starts the Camel integration, send/receive actions validate behavior. Classifies test failures and routes to internal implementation handling, internal test regeneration, or self-repair. Up to 15 iterations.
+2. **Test Verification** -- runs Citrus integration tests with the version-matched Camel test plugin or the pinned Citrus JBang runner. Citrus tests are self-contained: Testcontainers start external services, `camel:jbang:run` starts the Camel integration, send/receive actions validate behavior. Classifies test failures and routes to internal implementation handling, internal test regeneration, or self-repair. Up to 15 iterations.
 3. **Report** -- structured summary with phase outcomes, fixes applied, and issues found.
 
 **Error classification:**
@@ -1218,6 +1267,14 @@ camel-kit init my-project --ai claude
 # Validate (standalone, any project)
 /camel-validate                          # Validate routes in current project
 
+# Direct developer tasks
+/camel-citrus test the orders route with an empty order
+/camel-prototype copy an order file to an outbox
+/camel-prototype continue
+
+# Documentation lookup
+/camel-knowledge What changed in my Camel release?
+
 # Debug (ad-hoc troubleshooting)
 /camel-debug                             # Diagnose and fix a broken route
 ```
@@ -1231,5 +1288,5 @@ Standalone Ship preserves literal `@` values. The new plugin follows Camel's arg
 `--text @@literal` or `--text=@literal` to pass `@literal`; shell quotes alone do not prevent expansion.
 An unescaped missing file produces `Argument file not found` and exit code 2 before Kit runs.
 Development Kit and Knowledge require Java 21 or later.
-Use `-h`/`--help` on the root, `init`, `doctor` or `ship`, and the `help` subcommand for `doc`, `graph` and `plan`.
+Use `-h`/`--help` on the root, `init`, `doctor`, `target` or `ship`, and the `help` subcommand for `doc`, `graph` and `plan`.
 Use root `-V`/`--version` for the Kit artifact version.

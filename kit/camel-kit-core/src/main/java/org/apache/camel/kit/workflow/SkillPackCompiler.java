@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -76,13 +77,16 @@ public final class SkillPackCompiler {
 
     static byte[] compile(ClassLoader loader, List<String> selected) throws Exception {
         List<String> ids = new ArrayList<>(List.of("core"));
+        if (!selected.contains("developer-tasks")) {
+            ids.add("developer-tasks");
+        }
         ids.addAll(selected);
         Map<String, SkillPack> packs = SkillPack.load(loader, ids);
         return new SkillPackCompiler(loader).assemble(packs);
     }
 
     private byte[] assemble(Map<String, SkillPack> packs) throws Exception {
-        WorkflowManifest workflow = readCore();
+        WorkflowManifest workflow = readCore(packs);
         for (SkillPack pack : packs.values()) {
             readDeclarations(pack.id(), pack.add());
             readDeclarations(pack.id(), pack.replace());
@@ -188,7 +192,8 @@ public final class SkillPackCompiler {
         }
         List<String> routes = new ArrayList<>();
         for (Declaration d : entries.values()) {
-            if (!d.kind().equals("skill") || base.containsKey(d.key())) {
+            if (!d.kind().equals("skill")
+                    || workflow.skills().stream().anyMatch(skill -> skill.name().equals(d.name()))) {
                 continue;
             }
             JsonNode header = skillHeader(d);
@@ -220,7 +225,7 @@ public final class SkillPackCompiler {
         return effective;
     }
 
-    private WorkflowManifest readCore() throws Exception {
+    private WorkflowManifest readCore(Map<String, SkillPack> packs) throws Exception {
         URL source = SkillPack.uniqueResource(loader, WorkflowManifestLoader.DEFAULT_RESOURCE);
         WorkflowManifest workflow;
         try (var in = source.openStream()) {
@@ -229,39 +234,79 @@ public final class SkillPackCompiler {
         if (!"1.0".equals(workflow.version())) {
             throw new IOException("Unsupported core workflow contract " + workflow.version() + " in " + source);
         }
-        if (source.openConnection() instanceof JarURLConnection jar) {
-            try (var fs = FileSystems.newFileSystem(Path.of(jar.getJarFileURL().toURI()))) {
-                readCoreFiles(fs.getPath("/skills"), workflow);
+        Map<String, WorkflowSkill> classified = new TreeMap<>();
+        workflow.skills().forEach(skill -> classified.put(skill.name(), skill));
+        Map<Path, List<SkillPack>> modules = new LinkedHashMap<>();
+        for (SkillPack pack : packs.values()) {
+            URL descriptor = SkillPack.uniqueResource(loader, SkillPack.directory(pack.id()) + "pack.yaml");
+            Path module = descriptor.openConnection() instanceof JarURLConnection jar
+                    ? Path.of(jar.getJarFileURL().toURI())
+                    : Path.of(descriptor.toURI()).getParent().resolve("../../../..").normalize();
+            modules.computeIfAbsent(module, unused -> new ArrayList<>()).add(pack);
+        }
+        for (var module : modules.entrySet()) {
+            Path path = module.getKey();
+            if (Files.isDirectory(path)) {
+                readModuleSkills(path.resolve("skills"), module.getValue(), classified);
+            } else {
+                try (var fs = FileSystems.newFileSystem(path)) {
+                    readModuleSkills(fs.getPath("/skills"), module.getValue(), classified);
+                }
             }
-        } else {
-            readCoreFiles(Path.of(source.toURI()).getParent().resolve("../skills").normalize(), workflow);
+        }
+        for (String name : classified.keySet()) {
+            if (!base.containsKey("skill/" + name)) {
+                throw new IOException("Core workflow skill missing from the owning pack’s skillTrees: " + name);
+            }
         }
         return workflow;
     }
 
-    private void readCoreFiles(Path root, WorkflowManifest workflow) throws IOException {
-        Map<String, WorkflowSkill> expected = new TreeMap<>();
-        workflow.skills().forEach(skill -> expected.put(skill.name(), skill));
-        try (var paths = Files.walk(root)) {
-            for (Path file : paths.filter(Files::isRegularFile).sorted().toList()) {
-                String path = root.relativize(file).toString().replace('\\', '/');
-                String key = path.matches(SkillPack.ID + "/SKILL\\.md")
-                        ? "skill/" + path.substring(0, path.indexOf('/')) : "resource/" + path;
-                List<String> requires = List.of();
-                if (key.startsWith("skill/")) {
-                    WorkflowSkill skill = expected.remove(key.substring("skill/".length()));
-                    if (skill == null) {
-                        throw new IOException("Undeclared core " + key + " in " + path);
+    private void readModuleSkills(Path root, List<SkillPack> packs, Map<String, WorkflowSkill> classified)
+            throws IOException {
+        var selected = new HashSet<String>();
+        for (SkillPack pack : packs) {
+            readSkillTrees(root, pack, classified);
+            selected.addAll(pack.skillTrees());
+        }
+        if (Files.isDirectory(root)) {
+            try (var paths = Files.list(root)) {
+                for (Path path : paths.filter(Files::isDirectory).sorted().toList()) {
+                    String name = path.getFileName().toString();
+                    if (!selected.contains(name)) {
+                        System.err.println("Skipping skills/" + name + " in " + root.toUri()
+                                           + ": no selected pack in this artifact lists it in skillTrees.");
                     }
-                    requires = skill.requires();
                 }
-                var d = new Declaration("core", key, new Entry(1, "skills/" + path, null, requires, null, List.of()));
-                base.put(key, d);
-                resources.put(d, Files.readAllBytes(file));
             }
         }
-        if (!expected.isEmpty()) {
-            throw new IOException("Core workflow skills missing SKILL.md: " + expected.keySet());
+    }
+
+    private void readSkillTrees(Path root, SkillPack pack, Map<String, WorkflowSkill> classified) throws IOException {
+        for (String name : pack.skillTrees()) {
+            if (!name.matches(SkillPack.ID)) {
+                throw new IOException(pack.id() + ": invalid skill tree " + name);
+            }
+            Path tree = root.resolve(name);
+            if (!Files.isDirectory(tree) || !name.equals("shared") && !Files.isRegularFile(tree.resolve("SKILL.md"))) {
+                throw new IOException(pack.id() + ": missing skill tree " + name);
+            }
+            try (var paths = Files.walk(tree)) {
+                for (Path file : paths.filter(Files::isRegularFile).sorted().toList()) {
+                    String path = root.relativize(file).toString().replace('\\', '/');
+                    boolean skill = path.equals(name + "/SKILL.md");
+                    String key = skill ? "skill/" + name : "resource/" + path;
+                    List<String> requires = skill && classified.containsKey(name)
+                            ? classified.get(name).requires() : List.of();
+                    var d = new Declaration(
+                            pack.id(), key, new Entry(1, "skills/" + path, null, requires, null, List.of()));
+                    SkillPack.register(base, d);
+                    resources.put(d, Files.readAllBytes(file));
+                    if (skill && !classified.containsKey(name)) {
+                        normalizeSkillHeader(d);
+                    }
+                }
+            }
         }
     }
 
@@ -317,16 +362,20 @@ public final class SkillPackCompiler {
                 throw d.error(ex.getMessage());
             }
             if (d.kind().equals("skill")) {
-                JsonNode header = skillHeader(d);
-                String text = new String(resources.get(d), StandardCharsets.UTF_8);
-                String yaml = FrontmatterHandler.extractFrontmatterYaml(text);
-                // Host metadata adapters insert their visibility flags next to a top-level block key.
-                if (!Pattern.compile("(?m)^user_invocable: *(true|false) *(#.*)?$").matcher(yaml).find()) {
-                    String normalized = SkillPack.YAML.writeValueAsString(header) + "---\n"
-                                        + FrontmatterHandler.extractBody(text);
-                    resources.put(d, normalized.getBytes(StandardCharsets.UTF_8));
-                }
+                normalizeSkillHeader(d);
             }
+        }
+    }
+
+    private void normalizeSkillHeader(Declaration d) throws IOException {
+        JsonNode header = skillHeader(d);
+        String text = new String(resources.get(d), StandardCharsets.UTF_8);
+        String yaml = FrontmatterHandler.extractFrontmatterYaml(text);
+        // Host metadata adapters insert their visibility flags next to a top-level block key.
+        if (!Pattern.compile("(?m)^user_invocable: *(true|false) *(#.*)?$").matcher(yaml).find()) {
+            String normalized = SkillPack.YAML.writeValueAsString(header) + "---\n"
+                                + FrontmatterHandler.extractBody(text);
+            resources.put(d, normalized.getBytes(StandardCharsets.UTF_8));
         }
     }
 

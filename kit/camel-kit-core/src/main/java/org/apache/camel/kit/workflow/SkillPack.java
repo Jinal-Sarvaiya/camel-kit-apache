@@ -19,7 +19,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 
 /** Versioned declarations of one build-time module. Keys are stable across explicitly selected replacements. */
 record SkillPack(String id, int schema, List<String> requires, Map<String, Entry> add, Map<String, Entry> replace,
-        List<String> exclude) {
+        List<String> exclude, List<String> skillTrees) {
 
     static final ObjectMapper YAML = new ObjectMapper(
             YAMLFactory.builder()
@@ -60,6 +60,7 @@ record SkillPack(String id, int schema, List<String> requires, Map<String, Entry
         requires = requires == null ? List.of() : List.copyOf(requires);
         add = add == null ? Map.of() : Map.copyOf(add);
         replace = replace == null ? Map.of() : Map.copyOf(replace);
+        skillTrees = skillTrees == null ? List.of() : List.copyOf(skillTrees);
         exclude = exclude == null ? List.of() : List.copyOf(exclude);
     }
 
@@ -150,7 +151,12 @@ record SkillPack(String id, int schema, List<String> requires, Map<String, Entry
             if (original == null) {
                 throw edit.error("no such contribution to replace or exclude");
             }
-            if (!packs.get(edit.pack()).requires().contains(original.pack())) {
+            List<String> requires = packs.get(edit.pack()).requires();
+            // Older overlays depend on core for the classified skills shipped in the default distribution.
+            boolean legacyCoreSkill = requires.contains("core") && original.pack().equals("developer-tasks")
+                    && packs.get(original.pack()).skillTrees().contains(original.name().split("/", 2)[0])
+                    && (original.kind().equals("skill") || original.kind().equals("resource"));
+            if (!requires.contains(original.pack()) && !legacyCoreSkill) {
                 throw edit.error("requires must name the declaring pack '" + original.pack() + "'");
             }
             if (original.entry().provider() != null && edit.entry() != null
@@ -219,7 +225,7 @@ record SkillPack(String id, int schema, List<String> requires, Map<String, Entry
         }
     }
 
-    private static void register(Map<String, Declaration> entries, Declaration next) throws IOException {
+    static void register(Map<String, Declaration> entries, Declaration next) throws IOException {
         Declaration previous = entries.putIfAbsent(next.key(), next);
         if (previous != null) {
             throw next.error("conflicts with " + previous.location());

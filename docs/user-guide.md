@@ -104,7 +104,7 @@ Camel-Kit applies this principle through its verification loop (now internal to 
 flowchart LR
     B["Build / Camel Main\nstartup smoke test"] -->|"error"| C["Classify error"]
     C -->|"fix applied"| B
-    B -->|"success"| T["camel test run\nstarts app/services and tests behavior"]
+    B -->|"success"| T["Citrus runner\nstarts app/services and tests behavior"]
     T -->|"error"| C2["Classify error"]
     C2 -->|"fix applied"| T
     T --> R["Report"]
@@ -165,9 +165,9 @@ camel kit init --here --ai codex
 
 Use `--ai bob2` for both Bob Shell and Bob IDE. These entry points are verified with
 Bob Shell 2.0.2 and Bob IDE 2.1.0. In Bob Shell, start from the
-initialized project root, open `/skills` or type `$camel-`, and select one of the nine
+initialized project root, open `/skills` or type `$camel-`, and select one of the eleven
 public skills: `camel-start`, `camel-brainstorm`, `camel-migrate`, `camel-plan`,
-`camel-execute`, `camel-validate`, `camel-ship`, `camel-knowledge`, and `camel-debug`.
+`camel-execute`, `camel-validate`, `camel-ship`, `camel-knowledge`, `camel-debug`, `camel-citrus`, and `camel-prototype`.
 Enter the request after the skill name, for example:
 
 ```text
@@ -183,7 +183,7 @@ commands and MCP prompts; `/camel-*` workflow names in this guide correspond to
 `camel kit ship` command once, without adding defaults.
 
 Generated `.bob/skills/*/SKILL.md` files set both `user_invocable: true`
-and `user-invocable: true` for the nine public skills. The four internal helpers
+and `user-invocable: true` for the eleven public skills. The four internal helpers
 remain hidden. The verified Shell and IDE versions skip migrating `.bob/commands/`
 stubs when same-name native skills already exist, so those stubs cannot repair hidden
 skill metadata or create duplicate entries.
@@ -207,7 +207,7 @@ Preview the update with `--dry-run`. Edited skills stay in place. Compare their 
 To accept the entire selected Bob skills catalog, use `--replace .bob/skills`.
 Restart Bob after regeneration. Earlier `0.4.0-SNAPSHOT` builds can still contain
 the defect. Until you upgrade, set both invocation fields to `true` only in the
-nine public skills listed above, then restart Bob; leave internal helpers unchanged.
+public skills present in that installed version, then restart Bob; leave internal helpers unchanged.
 Regeneration with an older build overwrites that workaround. MCP prompts such as
 `/camel:camel_migrate_pr` are separate from Camel-Kit's migration workflow.
 
@@ -310,7 +310,7 @@ flowchart TB
         subgraph "Internal Skills"
             I["camel-implement"]
             T["camel-test"]
-            R["/camel-verify (internal)"]
+            R["camel-verify (internal)"]
         end
     end
     subgraph "Phase 4: Validate"
@@ -357,7 +357,7 @@ camel-kit nextId order-processing
 
 When using the Camel JBang plugin, run `camel kit nextId order-processing` instead.
 
-The pipeline state is tracked in `.camel-kit/pipeline.json`, which records the active pipeline ID. Each skill reads this file to know where to find and save artifacts.
+The pipeline state is tracked in `.camel-kit/pipeline.json`, which records the active pipeline ID. Pipeline stages use this ID when resolving scoped artifacts. A bare direct validation always selects the project.
 
 **Session resilience:** Because all artifacts are saved to disk, you can close your session and resume later. The pipeline picks up where you left off based on which artifacts already exist.
 
@@ -468,7 +468,7 @@ change message transformations or DataMapper engine selection.
 
 ### Phase 4: Validate (`/camel-validate`)
 
-Validation is the final, static quality gate. It checks route schemas, endpoint URIs, project-relative quality thresholds, security, anti-patterns, and all constitution rules. It reports findings without modifying the routes. Pipeline-scoped runs write `docs/camel-kit/<PIPELINE_ID>/validation-report.md`; a standalone project-scoped run with no pipeline writes `docs/validation-report-YYYY-MM-DD_HH-mm.md`.
+Validation is the final, static quality gate. It checks route schemas, endpoint URIs, project-relative quality thresholds, security, anti-patterns, and all constitution rules. It reports findings without modifying the routes. Pipeline-scoped runs write `docs/camel-kit/<PIPELINE_ID>/validation-report.md`; a bare direct invocation, even during a migration, writes `docs/validation-report-YYYY-MM-DD_HH-mm.md`.
 
 ### Example Walkthrough
 
@@ -615,7 +615,7 @@ The migration produces business requirements, the behavioral analysis, a design 
 `/camel-brainstorm`, and the operational runbook. This means the implementation pipeline is identical:
 
 ```
-/camel-migrate  -->  /camel-plan  -->  /camel-execute  -->  /camel-validate
+/camel-migrate  -->  /camel-plan  -->  /camel-execute  -->  /camel-validate <PIPELINE_ID>
 ```
 
 The migration output is fully compatible with the greenfield pipeline. From the plan phase onward, there is no
@@ -630,20 +630,20 @@ action still requires the named operator's separate execution-time authorization
 
 ## 6. Verification
 
-### `/camel-verify` (Internal to `/camel-execute`)
+### `camel-verify` (Internal to `/camel-execute`)
 
-Verification is a structured 3-phase feedback loop that builds the project, runs Citrus integration tests via `camel test run`, diagnoses errors, applies fixes, and retries until all tests pass or the iteration limit is reached. Citrus tests are self-contained: Testcontainers manage external services and `camel:jbang:run` starts the Camel integration within the test.
+Verification is a structured 3-phase feedback loop that builds the project, runs Citrus integration tests with the version-matched Camel test plugin or the pinned Citrus JBang runner, diagnoses errors, applies fixes, and retries until all tests pass or the iteration limit is reached. Citrus tests are self-contained: Testcontainers manage external services and `camel:jbang:run` starts the Camel integration within the test.
 
 **When it runs:**
 - **Automatically once** inside `/camel-execute`, after all implementation tasks and their reviews complete
-- `/camel-verify` is not a standalone user-facing command. For standalone quality checks after execution, use `/camel-validate`.
+- Use `/camel-debug` for standalone troubleshooting and `/camel-validate` for a static quality check.
 
 ### The 3 Phases
 
 | Phase | What It Does |
 |-------|-------------|
 | **1. Build Verification** | Compiles Spring Boot or Quarkus projects with Maven and classifies build errors. Camel Main runs its startup smoke test instead. |
-| **2. Test Verification** | Runs Citrus integration tests via `camel test run`. Citrus tests are self-contained: Testcontainers start external services, `camel:jbang:run` starts the Camel integration, send/receive actions validate behavior. |
+| **2. Test Verification** | Runs Citrus integration tests with the version-matched Camel test plugin or the pinned Citrus JBang runner. Citrus tests are self-contained: Testcontainers start external services, `camel:jbang:run` starts the Camel integration, send/receive actions validate behavior. |
 | **3. Report** | Structured summary of all phases, fixes applied, and issues found. |
 
 ### Error Classification
@@ -659,7 +659,7 @@ Each phase uses a structured error taxonomy organized by build/smoke and test fa
 
 ### Graceful Degradation
 
-Verification adapts to available tools. If Maven is missing, build verification is skipped. If Docker is unavailable, test verification is skipped (Testcontainers requires Docker). If the `camel test` CLI is unavailable, test verification is skipped. Every skipped phase is reported explicitly -- nothing fails silently.
+Verification adapts to available tools. If Maven is missing, build verification is skipped. Docker availability gates only container-backed tests. If the plugin is missing or its Citrus binding is unknown or different, verification uses the pinned Citrus JBang runner. Every skipped phase is reported explicitly -- nothing fails silently.
 
 ---
 

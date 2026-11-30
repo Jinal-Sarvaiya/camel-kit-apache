@@ -250,6 +250,16 @@ class IndexDownloaderTimeoutTest {
             public String cacheDir() {
                 return cache().toString();
             }
+
+            @Override
+            public String collectionId() {
+                return "apache-camel";
+            }
+
+            @Override
+            public boolean allowFallback() {
+                return false;
+            }
         };
     }
 

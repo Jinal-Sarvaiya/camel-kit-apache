@@ -125,6 +125,16 @@ class IndexArchiveConfinementTest {
             public String cacheDir() {
                 return tempDir.resolve("cache").toString();
             }
+
+            @Override
+            public String collectionId() {
+                return "apache-camel";
+            }
+
+            @Override
+            public boolean allowFallback() {
+                return false;
+            }
         });
     }
 }

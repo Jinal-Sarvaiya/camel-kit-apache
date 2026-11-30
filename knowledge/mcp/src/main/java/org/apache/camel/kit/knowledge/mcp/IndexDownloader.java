@@ -41,9 +41,17 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import org.apache.camel.kit.knowledge.embedding.OnnxEmbeddingProvider;
+import org.apache.camel.kit.knowledge.schema.KnowledgeFields;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.lucene.document.Document;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.store.FSDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -71,7 +79,7 @@ public class IndexDownloader {
     private static final Duration ASSET_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration LOCK_TIMEOUT = Duration.ofSeconds(5);
     static final int FORMAT_VERSION = 1;
-    static final String RELEASE_PREFIX = "knowledge-index-v" + FORMAT_VERSION + "-";
+    private static final String RELEASE_PREFIX_PATTERN = "knowledge-index-v" + FORMAT_VERSION + "-";
     /** Request headers re-sent on a validated redirect hop; the downloader sets no others. */
     private static final List<String> FORWARDED_REQUEST_HEADERS = List.of("Accept", "If-None-Match");
     private static final int MAX_RELEASE_PAGES = 10;
@@ -99,7 +107,8 @@ public class IndexDownloader {
     public record ResolvedIndex(Path dir, boolean temporary) {
     }
 
-    record Manifest(String version, String sha256, String asset, String embeddingModel, String etag) {
+    record Manifest(String version, String sha256, String asset, String embeddingModel, String etag,
+            String collectionVersion) {
     }
 
     @Inject
@@ -112,6 +121,41 @@ public class IndexDownloader {
         this.lockTimeout = lockTimeout;
         this.manifestTimeout = manifestTimeout;
         this.assetTimeout = assetTimeout;
+    }
+
+    /**
+     * Get the release tag prefix for the current collection. Format: knowledge-index-v1-{collectionId}- for custom
+     * collections or knowledge-index-v1- for the default apache-camel collection (backward compat)
+     */
+    private String getReleasePrefix() {
+        String collectionId = config.collectionId();
+        if ("apache-camel".equals(collectionId)) {
+            // Backward compatibility: apache-camel uses the old tag format without collection ID
+            return RELEASE_PREFIX_PATTERN;
+        }
+        return RELEASE_PREFIX_PATTERN + collectionId + "-";
+    }
+
+    /**
+     * Validate and normalize collection ID to prevent path traversal attacks.
+     * Collection ID must be a safe directory name: ASCII letters, digits, hyphens only.
+     */
+    private String validateAndNormalizeCollectionId(String collectionId) throws IOException {
+        if (collectionId == null || collectionId.isBlank()) {
+            throw new IOException("Collection ID cannot be empty");
+        }
+        String normalized = collectionId.trim();
+        // Allow only safe characters: letters, digits, hyphens
+        if (!normalized.matches("[a-zA-Z0-9-]+")) {
+            throw new IOException(
+                    "Invalid collection ID: '" + collectionId + "'. " +
+                    "Must contain only letters, digits, and hyphens.");
+        }
+        // Prevent reserved names
+        if ("current".equals(normalized) || "etag".equals(normalized) || normalized.endsWith(".part")) {
+            throw new IOException("Reserved collection ID: " + normalized);
+        }
+        return normalized;
     }
 
     public ResolvedIndex resolve() throws IOException {
@@ -129,8 +173,25 @@ public class IndexDownloader {
         }
 
         // 2. Manifest + local cache
-        Path cacheDir = Path.of(config.cacheDir()).toAbsolutePath().normalize();
+        Path baseCacheDir = Path.of(config.cacheDir()).toAbsolutePath().normalize();
+        String collectionId = validateAndNormalizeCollectionId(config.collectionId());
+
+        // Backward compatibility: apache-camel collection uses configured cache directory
+        // Custom collections use a sibling directory to avoid community pruning: {cacheDir}-collections/{collection-id}/
+        Path cacheDir;
+        if ("apache-camel".equals(collectionId)) {
+            cacheDir = baseCacheDir;
+        } else {
+            // Use sibling directory completely outside apache-camel pruning scope
+            Path collectionsRoot = baseCacheDir.resolveSibling(baseCacheDir.getFileName() + "-collections");
+            cacheDir = collectionsRoot.resolve(collectionId);
+        }
         Files.createDirectories(cacheDir);
+
+        // Reject symlinked collection directories for security
+        if (!Files.isDirectory(cacheDir, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Collection cache directory is a symbolic link: " + cacheDir);
+        }
         boolean locked = false;
         long deadline = System.nanoTime() + lockTimeout.toNanos();
         try {
@@ -159,6 +220,20 @@ public class IndexDownloader {
                         cachedDir.getFileName());
                 return new ResolvedIndex(cachedDir, false);
             }
+
+            // With fallback enabled, try apache-camel collection if custom collection is unavailable
+            if (config.allowFallback() && !"apache-camel".equals(collectionId)) {
+                LOG.warn("Collection '{}' unavailable ({}); fallback enabled, trying apache-camel collection",
+                        collectionId, e.toString());
+                Path apacheCamelCacheDir = baseCacheDir; // apache-camel uses root
+                Path apacheCamelCached = cachedDirectory(apacheCamelCacheDir);
+                if (apacheCamelCached != null) {
+                    LOG.info("Using cached apache-camel collection as fallback");
+                    return new ResolvedIndex(apacheCamelCached, false);
+                }
+                LOG.warn("No cached apache-camel collection available for fallback");
+            }
+
             throw e;
         } finally {
             if (locked) {
@@ -238,6 +313,18 @@ public class IndexDownloader {
         Path versionDir = versionDirectory(cacheDir, manifest.version());
         if (!Files.isDirectory(versionDir)) {
             downloadAndUnpack(manifestUri, manifest, cacheDir, versionDir);
+        } else {
+            // Verify cached snapshot before reactivating it - must match declared version
+            LOG.info("Version {} already cached, verifying before reactivating", manifest.version());
+            try {
+                verifyStagedIndex(versionDir, manifest);
+            } catch (IOException e) {
+                throw new IOException(
+                        "Cached index version " + manifest.version() + " failed verification: " + e.getMessage() +
+                        ". The cached snapshot does not match the declared manifest. " +
+                        "Delete " + versionDir + " to force re-download.",
+                        e);
+            }
         }
 
         writeAtomically(marker, manifest.version());
@@ -280,7 +367,7 @@ public class IndexDownloader {
         requireFetchableUri(endpoint);
         if (config.version().isPresent()) {
             URI pinned = URI.create(endpoint.toString().replaceAll("/+$", "")
-                                    + "/tags/" + RELEASE_PREFIX + config.version().get());
+                                    + "/tags/" + getReleasePrefix() + config.version().get());
             return new ManifestLocation(
                     releaseManifest(fetchReleasePage(pinned).document(), config.version().get())
                             .orElseThrow(() -> new IOException(
@@ -298,10 +385,11 @@ public class IndexDownloader {
             }
             for (JsonNode release : result.document()) {
                 String tag = release.path("tag_name").asText();
-                if (!tag.startsWith(RELEASE_PREFIX)) {
+                String releasePrefix = getReleasePrefix();
+                if (!tag.startsWith(releasePrefix)) {
                     continue;
                 }
-                String version = tag.substring(RELEASE_PREFIX.length());
+                String version = tag.substring(releasePrefix.length());
                 // UTC timestamp tags sort chronologically and cannot collide with product releases.
                 if (!version.matches("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9]{6}")) {
                     continue;
@@ -330,7 +418,7 @@ public class IndexDownloader {
 
     private Optional<URI> releaseManifest(JsonNode release, String version) throws IOException {
         if (release.path("draft").asBoolean() || release.path("prerelease").asBoolean()
-                || !(RELEASE_PREFIX + version).equals(release.path("tag_name").asText())) {
+                || !(getReleasePrefix() + version).equals(release.path("tag_name").asText())) {
             return Optional.empty();
         }
         for (JsonNode asset : release.path("assets")) {
@@ -463,10 +551,13 @@ public class IndexDownloader {
                 || !OnnxEmbeddingProvider.MODEL_ID.equals(root.path("embeddingModel").asText())) {
             throw new IOException("Index format or embedding model is incompatible with this server");
         }
+        // Read optional collectionVersion from manifest (for corpus version validation)
+        String collectionVersion = root.path("collectionVersion").asText(null);
         return new Manifest(
                 version, sha256,
                 root.path("asset").asText("knowledge-index.zip"),
-                root.path("embeddingModel").asText(null), etag);
+                root.path("embeddingModel").asText(null), etag,
+                collectionVersion);
     }
 
     private String readValidator(Path cacheDir, URI uri, String cachedVersion) {
@@ -534,6 +625,77 @@ public class IndexDownloader {
         Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /**
+     * Verify that a staged index contains the expected collection metadata before activating it.
+     * Opens the index, reads collection metadata, checks it matches configuration and manifest, then closes.
+     * This prevents mislabeled releases from displacing working snapshots.
+     *
+     * @param indexDir The directory containing the extracted Lucene index files (unzip strips the archive prefix)
+     * @param manifest The manifest that declared this index version
+     */
+    private void verifyStagedIndex(Path indexDir, Manifest manifest) throws IOException {
+        // unzip extracts files directly to indexDir, not to a subdirectory
+        try (FSDirectory directory = FSDirectory.open(indexDir);
+             DirectoryReader reader = DirectoryReader.open(directory)) {
+
+            IndexSearcher searcher = new IndexSearcher(reader);
+
+            // Read collection metadata from the staged index
+            TopDocs td = searcher.search(
+                    new TermQuery(new Term(KnowledgeFields.ID, KnowledgeFields.INDEX_META_ID)), 1);
+
+            String indexCollectionId = null;
+            String indexCollectionVersion = null;
+            if (td.scoreDocs.length > 0) {
+                Document metaDoc = searcher.doc(td.scoreDocs[0].doc);
+                indexCollectionId = metaDoc.get(KnowledgeFields.COLLECTION_ID);
+                indexCollectionVersion = metaDoc.get(KnowledgeFields.COLLECTION_VERSION);
+            }
+
+            // Backward compatibility: indexes without collection metadata are treated as apache-camel
+            if (indexCollectionId == null) {
+                indexCollectionId = "apache-camel";
+            }
+
+            // Verify the staged index matches the requested collection
+            String requestedCollection = config.collectionId();
+            if (!indexCollectionId.equals(requestedCollection)) {
+                throw new IOException(String.format(
+                        "Collection mismatch in staged index: requested '%s' but index contains '%s'. " +
+                        "The downloaded release is mislabeled or intended for a different collection.",
+                        requestedCollection, indexCollectionId));
+            }
+
+            // Verify the embedded corpus version matches the manifest's declared version
+            // manifest.collectionVersion() is what was declared in the release manifest
+            // indexCollectionVersion is what's actually embedded in the index
+            if (manifest.collectionVersion() != null) {
+                // Manifest declares a corpus version - enforce strict matching
+                if (indexCollectionVersion == null) {
+                    throw new IOException(String.format(
+                            "Manifest declares corpus version '%s' but index has no embedded version. " +
+                            "The index may be from an older build that didn't stamp corpus versions.",
+                            manifest.collectionVersion()));
+                }
+                if (!indexCollectionVersion.equals(manifest.collectionVersion())) {
+                    throw new IOException(String.format(
+                            "Corpus version mismatch: manifest declares '%s' but index contains '%s'. " +
+                            "The downloaded release archive does not match its declared version. " +
+                            "This can happen if the wrong archive was uploaded to the release.",
+                            manifest.collectionVersion(), indexCollectionVersion));
+                }
+            } else {
+                // Legacy manifest without collectionVersion (apache-camel before this feature)
+                // Just log what we found in the index
+                LOG.info("Legacy manifest (no declared corpus version), index contains version '{}'",
+                        indexCollectionVersion != null ? indexCollectionVersion : "unversioned");
+            }
+
+            LOG.info("Staged index verified: collection '{}' corpus version '{}' matches manifest",
+                    indexCollectionId, indexCollectionVersion != null ? indexCollectionVersion : "unversioned");
+        }
+    }
+
     private void downloadAndUnpack(URI manifestUri, Manifest manifest, Path cacheDir, Path versionDir)
             throws IOException {
         final URI assetUri;
@@ -559,6 +721,11 @@ public class IndexDownloader {
             Files.createDirectory(partDir);
             partCreated = true;
             unzip(zipFile, partDir);
+
+            // Verify collection metadata in staged index before activation
+            verifyStagedIndex(partDir, manifest);
+
+            // Only move to active location after successful validation
             moveAtomically(partDir, versionDir);
         } finally {
             Files.deleteIfExists(zipFile);

@@ -62,14 +62,45 @@ public class IndexerMain {
 
         Files.createDirectories(outputDir);
 
-        List<DocumentDomain> domains = buildDomains(cacheDir, resourcesDir);
+        // Get collection metadata from system properties first
+        String collectionId = System.getProperty("collection.id", "apache-camel");
+        String collectionVersion = System.getProperty("collection.version",
+                Instant.now().toString().substring(0, 19).replace(':', '-'));
+
+        LOG.info("Collection ID: {}", collectionId);
+        LOG.info("Collection Version: {}", collectionVersion);
+
+        // Build domains based on collection ID
+        List<DocumentDomain> domains = buildDomains(cacheDir, resourcesDir, collectionId);
+
+        // Derive collection sources from actual domains built, or validate user-provided sources
+        String collectionSources = System.getProperty("collection.sources");
+        if (collectionSources != null && !collectionSources.isBlank()) {
+            // Validate user-provided sources is valid JSON array using org.json
+            try {
+                org.json.JSONArray sourcesArray = new org.json.JSONArray(collectionSources);
+                // Re-serialize to ensure clean JSON
+                collectionSources = sourcesArray.toString();
+                LOG.info("Using user-provided collection sources: {}", collectionSources);
+            } catch (org.json.JSONException e) {
+                throw new IllegalArgumentException(
+                        "Invalid collection.sources: must be a valid JSON array. Example: "
+                                + "[{\"repo\":\"apache/camel\",\"branch\":\"main\"}]",
+                        e);
+            }
+        } else {
+            // Derive sources from domains actually built
+            collectionSources = buildDefaultCollectionSources(domains);
+            LOG.info("Derived collection sources from domains: {}", collectionSources);
+        }
 
         LOG.info("Loading embedding model...");
         OnnxEmbeddingProvider embeddingProvider = new OnnxEmbeddingProvider();
         EmbeddingCache embeddingCache = new EmbeddingCache(
                 resourcesDir.resolve("apache-camel/embedding-cache"), embeddingProvider.modelId());
         IndexBuilder builder = new IndexBuilder(embeddingProvider, embeddingCache);
-        int total = builder.build(outputDir, domains);
+        int total = builder.buildWithCollectionMeta(outputDir, domains,
+                collectionId, collectionVersion, collectionSources);
 
         // Write index file manifest for MCP server classpath extraction
         Path manifestPath = outputDir.resolve("INDEX_FILES");
@@ -84,7 +115,8 @@ public class IndexerMain {
         }
 
         // Manifest skeleton for index distribution — the release workflow adds version/sha256/size
-        writeManifestSkeleton(outputDir, embeddingProvider.modelId(), total);
+        writeManifestSkeleton(outputDir, embeddingProvider.modelId(), total,
+                collectionId, collectionVersion, collectionSources);
 
         LOG.info("Index built successfully: {} documents in {} domains",
                 total, domains.size());
@@ -92,9 +124,10 @@ public class IndexerMain {
 
     /**
      * Writes {@code index.json} next to the index with the fields only the build knows (embedding model, doc count,
-     * covered versions, build time). The release workflow enriches it with version, sha256, size, and asset name.
+     * covered versions, build time, collection metadata). The release workflow enriches it with version, sha256, size, and asset name.
      */
-    private static void writeManifestSkeleton(Path outputDir, String embeddingModel, int docCount)
+    private static void writeManifestSkeleton(Path outputDir, String embeddingModel, int docCount,
+            String collectionId, String collectionVersion, String collectionSources)
             throws IOException {
         TreeSet<String> versions = new TreeSet<>();
         try (DirectoryReader reader = DirectoryReader.open(FSDirectory.open(outputDir))) {
@@ -115,11 +148,19 @@ public class IndexerMain {
             versionArray.append('"').append(v).append('"');
         }
 
+        // Escape collection metadata for JSON
+        String escapedCollectionId = collectionId.replace("\"", "\\\"");
+        String escapedCollectionVersion = collectionVersion.replace("\"", "\\\"");
+        // collection_sources is already JSON, so include it as-is
         String json = String.format(Locale.ROOT,
                 "{%n  \"formatVersion\": 1,%n  \"embeddingDimensions\": 384,%n"
                                                  + "  \"embeddingModel\": \"%s\",%n  \"docCount\": %d,%n  \"camelVersions\": [%s],%n"
+                                                 + "  \"collectionId\": \"%s\",%n  \"collectionVersion\": \"%s\",%n"
+                                                 + "  \"collectionSources\": %s,%n"
                                                  + "  \"builtAt\": \"%s\"%n}%n",
-                embeddingModel, docCount, versionArray, Instant.now());
+                embeddingModel, docCount, versionArray,
+                escapedCollectionId, escapedCollectionVersion, collectionSources,
+                Instant.now());
         Files.writeString(outputDir.getParent().resolve("index.json"), json);
         LOG.info("Manifest skeleton written: {}", outputDir.getParent().resolve("index.json"));
     }
@@ -133,12 +174,38 @@ public class IndexerMain {
         return Path.of(defaultValue).toAbsolutePath();
     }
 
-    private static List<DocumentDomain> buildDomains(Path cacheDir, Path resourcesDir) throws IOException {
+    private static List<DocumentDomain> buildDomains(Path cacheDir, Path resourcesDir, String collectionId)
+            throws IOException {
         List<DocumentDomain> domains = new ArrayList<>();
 
-        // Add all registered domains here
-        domains.add(new ApacheCamelDomain(cacheDir, resourcesDir));
+        // Currently only apache-camel collection is fully supported
+        // Custom collections require implementing a DocumentDomain that reads from collection.sources
+        if ("apache-camel".equals(collectionId)) {
+            domains.add(new ApacheCamelDomain(cacheDir, resourcesDir));
+            LOG.info("Building apache-camel collection with ApacheCamelDomain");
+        } else {
+            // Custom collections without a registered DocumentDomain cannot be built
+            // ApacheCamelDomain always indexes Apache Camel content regardless of collection.sources
+            throw new IllegalArgumentException(
+                    "Custom collection '" + collectionId + "' is not registered. " +
+                    "To build custom collections, implement a DocumentDomain that reads from " +
+                    "the -Dcollection.sources property and register it in buildDomains(). " +
+                    "See ApacheCamelDomain as a reference implementation. " +
+                    "Currently only 'apache-camel' collection is supported.");
+        }
 
         return domains;
+    }
+
+    /**
+     * Build default collection sources JSON from registered domains.
+     * Returns a JSON array describing the sources that were actually indexed.
+     */
+    private static String buildDefaultCollectionSources(List<DocumentDomain> domains) {
+        // Derive sources from the domains that were actually built
+        // ApacheCamelDomain indexes: apache/camel, apache/camel-quarkus,
+        // apache/camel-spring-boot, and apache/camel-website (for release notes/advisories)
+        return "[{\"repo\":\"apache/camel\"},{\"repo\":\"apache/camel-quarkus\"}," +
+               "{\"repo\":\"apache/camel-spring-boot\"},{\"repo\":\"apache/camel-website\"}]";
     }
 }

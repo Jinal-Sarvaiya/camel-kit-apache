@@ -85,6 +85,14 @@ class IndexDiscoveryTest {
             public String cacheDir() {
                 return tmp.resolve("cache").toString();
             }
+
+            public String collectionId() {
+                return "apache-camel";
+            }
+
+            public boolean allowFallback() {
+                return false;
+            }
         }, Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1));
     }
 

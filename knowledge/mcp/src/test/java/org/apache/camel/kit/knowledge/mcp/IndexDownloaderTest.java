@@ -70,6 +70,16 @@ class IndexDownloaderTest {
             public String cacheDir() {
                 return cacheDir.toString();
             }
+
+            @Override
+            public String collectionId() {
+                return "apache-camel";
+            }
+
+            @Override
+            public boolean allowFallback() {
+                return false;
+            }
         };
     }
 
@@ -242,6 +252,16 @@ class IndexDownloaderTest {
             @Override
             public String cacheDir() {
                 return cacheDir.toString();
+            }
+
+            @Override
+            public String collectionId() {
+                return "apache-camel";
+            }
+
+            @Override
+            public boolean allowFallback() {
+                return false;
             }
         };
     }

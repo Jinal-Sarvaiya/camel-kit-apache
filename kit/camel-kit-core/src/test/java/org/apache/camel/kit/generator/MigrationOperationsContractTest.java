@@ -47,6 +47,37 @@ class MigrationOperationsContractTest {
     }
 
     @Test
+    void redHatBomSelectionUsesDestinationNotSource(@TempDir Path tempDir) throws Exception {
+        for (String agentName : List.of("claude", "codex", "opencode")) {
+            var agent = AgentRegistry.get(agentName);
+            Path projectDir = tempDir.resolve(agentName);
+            Path skillsDir = projectDir.resolve(agent.skillsDirectory());
+            Path commandsDir = agent.generatesCommandStubs()
+                    ? projectDir.resolve(agent.commandDirectory())
+                    : skillsDir;
+            InitContext context = new InitContext(
+                    agent, agentName, commandsDir, skillsDir, projectDir, "camel-kit", Printer.noop());
+            AgentGeneratorFactory.create(agentName).generate(context);
+
+            String installedMigrate = Files.readString(skillsDir.resolve("camel-migrate/SKILL.md"));
+            String installedBrainstorm
+                    = Files.readString(skillsDir.resolve("camel-brainstorm/guides/version-selection.md"));
+
+            // Both guides must check destination, not source
+            assertContainsAll(installedMigrate,
+                    "When the user selects Red Hat Build of Apache Camel on Spring Boot as the migration destination, "
+                                                + "use BOM-first selection",
+                    "com.redhat.camel.springboot.platform:camel-spring-boot-bom");
+
+            assertContainsAll(installedBrainstorm,
+                    "After the user selects Red Hat Build of Apache Camel on Spring Boot as the migration destination",
+                    "com.redhat.camel.springboot.platform:camel-spring-boot-bom",
+                    "target.applicationBom={{PLATFORM_BOM_FULL_GAV}}",
+                    "target.camelVersion={{CAMEL_CORE_FROM_STARTER_PARENT}}");
+        }
+    }
+
+    @Test
     void migrationRiskAnalysisIsEvidenceBackedAndLoadBearing() throws Exception {
         String migrate = resource("skills/camel-migrate/SKILL.md");
         String analysis = resource("skills/camel-migrate/guides/migration-analysis.md");

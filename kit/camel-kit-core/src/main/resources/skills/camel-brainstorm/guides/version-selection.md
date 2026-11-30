@@ -179,6 +179,42 @@ not supported by this distribution.
 
 ---
 
+## Red Hat Build of Apache Camel (BOM-First Selection)
+
+**When to use:** After the user selects Red Hat Build of Apache Camel on Spring Boot as the migration destination.
+
+**Important:** Red Hat Camel core and Red Hat Camel Spring Boot BOM have separate release streams. A Camel core version might exist, but the Spring Boot BOM at that exact version might not. Always select from available BOM versions, not Camel core versions (Issue #51).
+
+### Selection Process
+
+1. Query available `com.redhat.camel.springboot.platform:camel-spring-boot-bom` versions from configured Red Hat repositories
+2. For each candidate BOM, verify it resolves using `mvn dependency:get`
+3. Use the selected starter parent POM to extract the Camel core version and Spring Boot framework version
+4. Verify the catalog provider (typically `org.apache.camel.springboot:camel-catalog-provider-springboot`) is published
+5. For newer Camel versions, also check `camel-parent` POM for Spring Boot version if the starter parent doesn't specify it
+6. Present BOM options to user, showing all managed versions
+7. Verify selected BOM, starter parent, and catalog provider all resolve before persisting
+
+### Storing Red Hat Selection
+
+For Red Hat Spring Boot migrations, preserve `project.*` fields and write `target.*` fields:
+
+```properties
+# Preserve project.* fields (source discovery)
+# Write only target.* fields (migration destination)
+target.runtime=spring-boot
+target.applicationBom={{PLATFORM_BOM_FULL_GAV}}
+target.camelVersion={{CAMEL_CORE_FROM_STARTER_PARENT}}
+target.springBootVersion={{SPRING_BOOT_FROM_STARTER_PARENT}}
+target.catalogBom={{CATALOG_PROVIDER_FULL_GAV}}
+```
+
+<HARD-RULE>
+For Red Hat distributions, the BOM version is the source of truth. Never select a Camel core version and assume a matching BOM exists. Always query available BOMs, resolve their managed versions from the starter parent, and present BOM choices to users. Preserve `project.*` fields and write only `target.*` fields.
+</HARD-RULE>
+
+---
+
 ## Step 4: Store in Config
 
 Replace the previous project runtime, BOM, framework and provider fields with only the selected runtime's values in `.camel-kit/config.properties`.

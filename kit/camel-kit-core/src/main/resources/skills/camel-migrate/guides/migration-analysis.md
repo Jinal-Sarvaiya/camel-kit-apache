@@ -74,6 +74,24 @@ At minimum, create separate rows for every discovered inbound and outbound inter
 code path, failure/retry/dead-letter behavior, security boundary, ordering/idempotency behavior, and stated SLA. Missing
 evidence is itself an `Unknown` row. Do not collapse these into a blanket "API compatible" entry.
 
+### Red Hat Ecosystem Dependencies (Issue #51)
+
+Ecosystem dependencies (ActiveMQ/AMQ, Apicurio, 3scale) are detected in Step 4 and recorded in the analysis summary
+as `~ Inferred` unresolved dependency compatibility. R1 turns each into a `MIG-###` row:
+
+- **Category**: `Dependency`
+- **Status**: `Inferred` (detected, but not verified for target compatibility)
+- **Validation**: "Verify version compatibility with target Camel version"
+- **Impact**: "Incompatible version may cause runtime failures"
+
+**Example**:
+
+| ID | Affected Flow | Category | Assumption | Evidence | Status | Impact if Wrong | Validation | Owner | Disposition |
+|---|---|---|---|---|---|---|---|---|---|
+| MIG-050 | JMS messaging | Dependency | ActiveMQ Artemis 2.x for JMS | pom.xml: artemis-jms-client:2.28.0.redhat-00001 | Inferred | Message broker connectivity failures | Verify ActiveMQ 2.x compatibility with Camel 4.x; consult Red Hat compatibility matrix | TBD | TBD |
+
+**Where to find compatibility information**: Red Hat product compatibility matrices at https://access.redhat.com/
+
 ## Handoff to Phase 2
 
 Phase 2 must read this artifact before designing Camel equivalents. It must carry each `Inferred` or `Unknown` row into

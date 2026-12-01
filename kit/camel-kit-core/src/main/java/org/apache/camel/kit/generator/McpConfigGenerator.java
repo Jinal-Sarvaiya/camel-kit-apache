@@ -4,9 +4,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.camel.kit.config.CamelCli;
 import org.apache.camel.kit.util.AnsiColors;
 import org.apache.camel.kit.util.TemplateUtils;
 import org.apache.camel.kit.workflow.WorkflowManifest;
@@ -29,9 +31,18 @@ class McpConfigGenerator {
                 Files.createDirectories(configFile.getParent());
             }
 
+            if (ctx.cli().launcher()) {
+                Path bootstrap = ctx.projectDir().resolve(CamelCli.RUNNER);
+                Files.createDirectories(bootstrap.getParent());
+                AtomicFileWriter.write(bootstrap, CamelCli.asset("McpRunner.java"));
+                AtomicFileWriter.write(bootstrap.resolveSibling("citrus-runner-pom.xml"),
+                        CamelCli.asset("citrus-runner-pom.xml"));
+            }
             String processed = render(ctx, workflow);
+            boolean resetTools = ctx.files().requestedMcpTools(ctx.agent().mcpConfigPath());
+            var narrowed = new LinkedHashSet<String>();
             if ("toml".equals(ctx.agent().mcpConfigFormat())) {
-                new CodexConfigMerger().merge(configFile, processed, ctx.withCitrusMcp());
+                new CodexConfigMerger(resetTools, narrowed::add).merge(configFile, processed, ctx.withCitrusMcp());
             } else if ("opencode".equals(ctx.agentName())) {
                 new OpenCodeConfigMerger().merge(configFile, processed, ctx.withCitrusMcp());
             } else {
@@ -42,6 +53,33 @@ class McpConfigGenerator {
                 if (!Files.exists(configFile)) {
                     AtomicFileWriter.write(configFile, processed);
                 } else {
+                    generated.properties().forEach(entry -> {
+                        JsonNode previous = config.path(key).path(entry.getKey());
+                        ObjectNode server = (ObjectNode) entry.getValue();
+                        for (String field : List.of("alwaysAllow", "autoApprove", "includeTools", "directTools",
+                                "tools")) {
+                            JsonNode allowed = server.path(field);
+                            JsonNode selected = previous.path(field);
+                            if (resetTools || !allowed.isArray() || !selected.isArray())
+                                continue;
+                            var defaults = allowed.valueStream().toList();
+                            var previousTools = selected.valueStream().toList();
+                            if (defaults.containsAll(previousTools)) {
+                                server.set(field, selected);
+                                if (!previousTools.containsAll(defaults))
+                                    narrowed.add(entry.getKey());
+                            }
+                        }
+                        for (String field : List.of("excludeTools", "disabledTools")) {
+                            if (previous.path(field).isArray()
+                                    && previous.path(field).valueStream().allMatch(JsonNode::isTextual)) {
+                                server.set(field, previous.get(field));
+                            }
+                        }
+                        if (previous.path("disabled").isBoolean() && previous.path("disabled").booleanValue()) {
+                            server.put("disabled", true);
+                        }
+                    });
                     boolean needsUpdate = !generated.properties().stream()
                             .allMatch(server -> server.getValue()
                                     .equals(config.path(key).get(server.getKey())));
@@ -66,6 +104,19 @@ class McpConfigGenerator {
                 }
             }
 
+            if (!ctx.cli().launcher() && Files.exists(ctx.projectDir().resolve(CamelCli.RUNNER).getParent())
+                    && !CamelCli.otherAgentUsesRunner(ctx.projectDir(), ctx.agent().mcpConfigPath())) {
+                for (String name : CamelCli.ASSETS) {
+                    Path file = ctx.projectDir().resolve(".camel-kit/mcp").resolve(name);
+                    if (CamelCli.installedAsset(file))
+                        Files.delete(file);
+                }
+            }
+
+            for (String name : narrowed) {
+                ctx.printer().println("Kept narrower MCP tool list for '" + name + "'. Use --force --replace "
+                                      + ctx.agent().mcpConfigPath() + " to restore Kit's tool lists.");
+            }
             ctx.printer().println(AnsiColors.green("✓") + " MCP config created for " + ctx.agent().name());
         } catch (InvalidAgentConfigurationException e) {
             throw e;
@@ -85,7 +136,8 @@ class McpConfigGenerator {
     static void preflight(InitContext ctx) throws IOException {
         if ("toml".equals(ctx.agent().mcpConfigFormat())) {
             // The merge itself is checked, with the block initialization will write, not only the existing file.
-            new CodexConfigMerger().validate(
+            new CodexConfigMerger(ctx.files().requestedMcpTools(ctx.agent().mcpConfigPath()), name -> {
+            }).validate(
                     ctx.projectDir().resolve(ctx.agent().mcpConfigPath()),
                     render(ctx, WorkflowManifestLoader.loadDefault()), ctx.withCitrusMcp());
         } else if (!"opencode".equals(ctx.agentName())) {
@@ -138,6 +190,13 @@ class McpConfigGenerator {
         data.put("KNOWLEDGE_TOOLS_JSON", toJsonArray(knowledgeServer.allowedTools()));
         data.put("KNOWLEDGE_DESCRIPTION", knowledgeServer.description());
 
+        data.put("LAUNCHER", ctx.cli().launcher());
+        data.put("MCP_EXECUTABLE", JSON_MAPPER.writeValueAsString(ctx.cli().mcpExecutable()));
+        boolean combined = "opencode".equals(ctx.agentName());
+        for (var entry : Map.of("camel", "CAMEL", "camel-knowledge", "KNOWLEDGE", "citrus", "CITRUS").entrySet()) {
+            var command = ctx.cli().mcpCommand(entry.getKey(), ctx.distribution());
+            data.put(entry.getValue() + "_ARGV", toJsonArray(combined ? command : command.subList(1, command.size())));
+        }
         data.put("CITRUS_ENABLED", ctx.withCitrusMcp());
         WorkflowManifest.WorkflowMcpServer citrusServer = workflow.mcpServer("citrus");
         data.put("CITRUS_TOOLS_JSON", toJsonArray(citrusServer.allowedTools()));

@@ -8,6 +8,7 @@ import java.util.List;
 import org.apache.camel.kit.CamelKitMain;
 import org.apache.camel.kit.config.AgentGeneratorStrategy;
 import org.apache.camel.kit.config.AgentRegistry;
+import org.apache.camel.kit.config.CamelCli;
 import org.apache.camel.kit.generator.InvalidAgentConfigurationException;
 import org.apache.camel.kit.generator.ManagedFiles;
 import org.apache.camel.kit.output.Printer;
@@ -72,7 +73,7 @@ public class InitCommand extends CamelKitCommand {
     public boolean dryRun;
 
     @OptionList(parser = KitOptionParser.class, name = "replace",
-                description = "Replace a shared file, a selected catalog file, or the selected files in a catalog directory (repeatable)",
+                description = "Replace a shared file, a selected catalog file, or a catalog directory, or the selected agent's MCP tool lists (repeatable)",
                 valueSeparator = OptionList.NO_SEPARATOR)
     public List<String> replace;
     @Option(parser = KitOptionParser.class, name = "replace-wrapper",
@@ -101,6 +102,11 @@ public class InitCommand extends CamelKitCommand {
     @Option(parser = KitOptionParser.class, name = "source-platform",
             description = "Source platform for migration graph analysis: mulesoft, camel, biztalk, auto (default: auto)")
     public String sourcePlatform;
+
+    @Option(parser = KitOptionParser.class, name = "camel-cli", description = "Camel CLI backend: jbang or launcher")
+    public String camelCli;
+
+    private CamelCli selectedCli;
 
     private final InitService initService;
     private Path resolvedTargetDir;
@@ -149,10 +155,7 @@ public class InitCommand extends CamelKitCommand {
         // Only Camel-Kit's own directory marks a project as initialized: an existing application may well have its
         // own AGENTS.md, which init preserves.
         Path camelKitDir = resolvedTargetDir.resolve(".camel-kit");
-        if (dryRun) {
-            return doDryRun();
-        }
-        if (!force && Files.isDirectory(camelKitDir)) {
+        if (!dryRun && !force && Files.isDirectory(camelKitDir)) {
             if (!silent)
                 main.printBanner();
             printer().println();
@@ -165,6 +168,17 @@ public class InitCommand extends CamelKitCommand {
             printer().println(dim("  Example:      ") + "camel-kit init " + projectName + " --ai " + ai + " --force");
             printer().println();
             return 1;
+        }
+
+        try {
+            selectedCli = CamelCli.select(resolvedTargetDir, camelCli,
+                    qualifiedName(parent != null ? parent : main));
+        } catch (IOException | IllegalArgumentException e) {
+            printer().println(red("Error: " + e.getMessage()));
+            return 1;
+        }
+        if (dryRun) {
+            return doDryRun();
         }
 
         if (!silent) {
@@ -209,6 +223,7 @@ public class InitCommand extends CamelKitCommand {
                 case MOVE -> green("move    ");
                 case CREATE -> green("create  ");
                 case REFRESH -> green("replace ");
+                case RESET_TOOLS -> green("reset tool lists");
                 case MERGE -> green("merge   ");
                 case REMOVE -> green("remove  ");
                 case PRESERVE -> yellow("preserve");
@@ -225,6 +240,9 @@ public class InitCommand extends CamelKitCommand {
             printer().println("  " + unchanged + " unchanged catalog files");
         }
         printer().println(dim("  merge: Camel Kit's block or servers are added and your content is kept."));
+        if (changes.stream().anyMatch(change -> change.action() == ManagedFiles.Action.RESET_TOOLS))
+            printer().println(dim(
+                    "  reset tool lists: restore Kit's current allowlists and keep explicit deny lists and unrelated servers."));
         printer().println(
                 dim("  preserve: the file stays as it is. Use --replace <path> to accept a file or the selected assets in a catalog directory."));
         printer().println(dim(
@@ -234,7 +252,7 @@ public class InitCommand extends CamelKitCommand {
 
     private Integer doInitWork() throws Exception {
         if (!silent) {
-            PrerequisiteChecker.check(printer());
+            PrerequisiteChecker.check(printer(), selectedCli);
         }
 
         final InitResult result;
@@ -268,7 +286,7 @@ public class InitCommand extends CamelKitCommand {
                 dryRun,
                 replaceWrapper,
                 recordBaseline,
-                replace);
+                replace, selectedCli);
     }
 
     private void printConflicts(InitResult result) {

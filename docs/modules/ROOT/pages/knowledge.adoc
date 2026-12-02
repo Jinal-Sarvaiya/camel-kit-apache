@@ -122,11 +122,8 @@ Each collection has its own index, cache directory and GitHub release tag namesp
 
 === Building a custom collection
 
-**Note**: Currently, only the `apache-camel` collection is supported. Custom collections
-require implementing a `DocumentDomain` class that reads from the `-Dcollection.sources`
-property and indexes your custom content. See `ApacheCamelDomain` as a reference implementation.
-
-Building with an unknown collection ID will fail:
+Custom collections are now supported through the generic source reader.
+Provide a collection ID, version, and JSON array of repository sources:
 
 [source,bash]
 ----
@@ -134,14 +131,20 @@ Building with an unknown collection ID will fail:
   -Dcollection.id=my-vendor \
   -Dcollection.version=1.0.0 \
   -Dcollection.sources='[{"repo":"my-org/docs","branch":"main"}]'
-
-# Fails with: Custom collection 'my-vendor' is not registered.
 ----
 
-To add support for a custom collection:
-1. Implement a `DocumentDomain` that reads repositories from `collection.sources`
-2. Register it in `IndexerMain.buildDomains()`
-3. Build with your collection ID
+The build produces an index under `knowledge/index/src/main/resources/knowledge-index/`.
+To query it, point the MCP server at the generated output directory:
+
+[source,bash]
+----
+java -Dknowledge.index.path=knowledge/index/src/main/resources/knowledge-index \
+  -Dknowledge.index.collection-id=my-vendor \
+  -jar knowledge/mcp/target/*-runner.jar
+----
+
+**Note**: The automated release workflow currently accepts only `apache-camel` for publication.
+Custom collections can be built and queried locally but not published to GitHub releases.
 
 === Selecting a collection
 
@@ -166,8 +169,9 @@ java -Dknowledge.index.collection-id=my-vendor \
   -jar knowledge/mcp/target/*-runner.jar
 ----
 
-**Note**: While the server can SELECT any collection, currently only `apache-camel` can
-be BUILT without implementing a custom `DocumentDomain`.
+**Note**: Custom collections can be BUILT locally using `GenericDocumentDomain` with the
+`collection.sources` property. However, only `apache-camel` can be PUBLISHED through
+the automated release workflow.
 
 Collections are cached in isolated directories to prevent cache deletion during updates:
 

@@ -134,25 +134,27 @@ The default `apache-camel` collection includes Apache Camel core, Quarkus, and S
 
 ### Building a Custom Collection
 
-**Currently only `apache-camel` collection is supported for building.** Custom collections
-require implementing a `DocumentDomain` class that reads from `-Dcollection.sources` and
-indexes your custom content. See `ApacheCamelDomain` as a reference implementation.
-
-Building with an unknown collection ID will fail:
+Custom collections are now supported through the generic source reader.
+Provide a collection ID, version, and JSON array of repository sources:
 
 ```bash
 ./mvnw install -pl knowledge/index -Prebuild-index -am -B \
   -Dcollection.id=my-vendor \
   -Dcollection.version=1.0.0 \
-  -Dcollection.sources='[{"repo":"my-org/docs","branch":"main","tag":"v1.0.0"}]'
-
-# Error: Custom collection 'my-vendor' is not registered.
+  -Dcollection.sources='[{"repo":"my-org/docs","branch":"main"}]'
 ```
 
-**To add custom collection support:**
-1. Implement a `DocumentDomain` that reads repositories from `collection.sources`
-2. Register it in `IndexerMain.buildDomains()`
-3. Build with your collection ID
+The build produces an index under `knowledge/index/src/main/resources/knowledge-index/`.
+To query it locally, point the MCP server at the generated output directory:
+
+```bash
+java -Dknowledge.index.path=knowledge/index/src/main/resources/knowledge-index \
+  -Dknowledge.index.collection-id=my-vendor \
+  -jar knowledge/mcp/target/*-runner.jar
+```
+
+**Note**: The automated release workflow currently accepts only `apache-camel` for publication.
+Custom collections can be built and queried locally but not published to GitHub releases.
 
 **Collection sources format**: JSON array where each object can contain:
 - `repo`: repository identifier (e.g., `"apache/camel"`)
@@ -262,42 +264,26 @@ vectors required), verifies that the build did not modify the index, and publish
 
 ### Publishing Custom Collections
 
-**Note**: Currently only `apache-camel` can be published through the workflow. Custom collections
-require implementing a `DocumentDomain` first (see "Building a Custom Collection" above).
+**Note**: Currently only `apache-camel` can be published through the automated release workflow.
+Custom collections can be built and queried locally using `GenericDocumentDomain` (see "Building
+a Custom Collection" above).
 
-Once custom domain support is implemented, the workflow would be:
+To use a custom collection locally:
 
-1. **Build the custom index** (requires custom DocumentDomain implementation):
+1. **Build the custom index** using GenericDocumentDomain:
    ```bash
    ./mvnw clean install -pl knowledge/index -am -Prebuild-index -B \
-     -Dcollection.id=my-integration \
-     -Dcollection.version=2026.11.30-150000 \
-     -Dcollection.sources='[{"repo":"myorg/my-integration","branch":"main"}]'
+     -Dcollection.id=my-vendor \
+     -Dcollection.version=1.0.0 \
+     -Dcollection.sources='[{"repo":"my-org/docs","tag":"v1.0.0"}]'
    ```
 
-2. **Commit the index** to a branch with a signed commit and open a PR for review
-
-3. **After PR merge**, manually dispatch the `Index Release` workflow from `main` with the reviewed commit SHA
-   
-   **Note**: The `Index Release` workflow automatically:
-   - Reads collection ID from the committed `index.json`
-   - Generates release version as `YYYY.MM.DD-HHMMSS` at publication time (UTC)
-   - Creates collection-specific tag:
-     - `apache-camel` → `knowledge-index-v1-{YYYY.MM.DD-HHMMSS}`
-     - Custom → `knowledge-index-v1-{collection-id}-{YYYY.MM.DD-HHMMSS}`
-
-4. **The workflow publishes** the index with a tag like `knowledge-index-v1-my-integration-2026.11.30-150000`
-   
-   To pin to a specific published release:
+2. **Query the index** by pointing the MCP server at the generated directory:
    ```bash
-   # Find the actual tag from GitHub releases
-   gh release list --repo apache/camel-kit | grep knowledge-index-v1-my-integration
-   
-   # Pin to that version
-   knowledge.index.version=2026.11.30-150000
+   java -Dknowledge.index.path=knowledge/index/src/main/resources/knowledge-index \
+     -Dknowledge.index.collection-id=my-vendor \
+     -jar knowledge/mcp/target/*-runner.jar
    ```
-
-5. **Clients select the collection** by setting `knowledge.index.collection-id=my-integration`
 
 **Collection ID requirements**:
 - Must contain only ASCII letters, digits, and hyphens (`[a-zA-Z0-9-]+`)

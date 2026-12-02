@@ -12,6 +12,7 @@ import java.util.TreeSet;
 import org.apache.camel.kit.knowledge.embedding.OnnxEmbeddingProvider;
 import org.apache.camel.kit.knowledge.indexer.domain.ApacheCamelDomain;
 import org.apache.camel.kit.knowledge.indexer.domain.DocumentDomain;
+import org.apache.camel.kit.knowledge.indexer.domain.GenericDocumentDomain;
 import org.apache.camel.kit.knowledge.schema.KnowledgeFields;
 
 import org.apache.lucene.index.DirectoryReader;
@@ -70,10 +71,7 @@ public class IndexerMain {
         LOG.info("Collection ID: {}", collectionId);
         LOG.info("Collection Version: {}", collectionVersion);
 
-        // Build domains based on collection ID
-        List<DocumentDomain> domains = buildDomains(cacheDir, resourcesDir, collectionId);
-
-        // Derive collection sources from actual domains built, or validate user-provided sources
+        // Get and validate collection sources from system property
         String collectionSources = System.getProperty("collection.sources");
         if (collectionSources != null && !collectionSources.isBlank()) {
             // Validate user-provided sources is valid JSON array using org.json
@@ -85,13 +83,19 @@ public class IndexerMain {
             } catch (org.json.JSONException e) {
                 throw new IllegalArgumentException(
                         "Invalid collection.sources: must be a valid JSON array. Example: "
-                                + "[{\"repo\":\"apache/camel\",\"branch\":\"main\"}]",
+                                                   + "[{\"repo\":\"apache/camel\",\"branch\":\"main\"}]",
                         e);
             }
-        } else {
-            // Derive sources from domains actually built
-            collectionSources = buildDefaultCollectionSources(domains);
-            LOG.info("Derived collection sources from domains: {}", collectionSources);
+        }
+
+        // Build domains based on collection ID and sources
+        List<DocumentDomain> domains = buildDomains(cacheDir, resourcesDir, collectionId, collectionSources);
+
+        // For apache-camel, always use built-in provenance (ignore user-provided sources)
+        // For custom collections, sources were already validated above
+        if ("apache-camel".equals(collectionId)) {
+            collectionSources = buildDefaultCollectionSources(collectionId);
+            LOG.info("Using built-in apache-camel sources: {}", collectionSources);
         }
 
         LOG.info("Loading embedding model...");
@@ -124,9 +128,11 @@ public class IndexerMain {
 
     /**
      * Writes {@code index.json} next to the index with the fields only the build knows (embedding model, doc count,
-     * covered versions, build time, collection metadata). The release workflow enriches it with version, sha256, size, and asset name.
+     * covered versions, build time, collection metadata). The release workflow enriches it with version, sha256, size,
+     * and asset name.
      */
-    private static void writeManifestSkeleton(Path outputDir, String embeddingModel, int docCount,
+    private static void writeManifestSkeleton(
+            Path outputDir, String embeddingModel, int docCount,
             String collectionId, String collectionVersion, String collectionSources)
             throws IOException {
         TreeSet<String> versions = new TreeSet<>();
@@ -174,38 +180,49 @@ public class IndexerMain {
         return Path.of(defaultValue).toAbsolutePath();
     }
 
-    private static List<DocumentDomain> buildDomains(Path cacheDir, Path resourcesDir, String collectionId)
+    private static List<DocumentDomain> buildDomains(
+            Path cacheDir, Path resourcesDir, String collectionId,
+            String collectionSources)
             throws IOException {
         List<DocumentDomain> domains = new ArrayList<>();
 
-        // Currently only apache-camel collection is fully supported
-        // Custom collections require implementing a DocumentDomain that reads from collection.sources
         if ("apache-camel".equals(collectionId)) {
+            // Apache Camel collection uses hardcoded sources regardless of collection.sources
+            // Reject user-provided sources for apache-camel to prevent misleading provenance
+            if (collectionSources != null && !collectionSources.isBlank()) {
+                LOG.warn("Ignoring collection.sources for apache-camel collection " +
+                         "(uses hardcoded Apache Camel repositories)");
+            }
             domains.add(new ApacheCamelDomain(cacheDir, resourcesDir));
             LOG.info("Building apache-camel collection with ApacheCamelDomain");
         } else {
-            // Custom collections without a registered DocumentDomain cannot be built
-            // ApacheCamelDomain always indexes Apache Camel content regardless of collection.sources
-            throw new IllegalArgumentException(
-                    "Custom collection '" + collectionId + "' is not registered. " +
-                    "To build custom collections, implement a DocumentDomain that reads from " +
-                    "the -Dcollection.sources property and register it in buildDomains(). " +
-                    "See ApacheCamelDomain as a reference implementation. " +
-                    "Currently only 'apache-camel' collection is supported.");
+            // Custom collections require collection.sources property
+            if (collectionSources == null || collectionSources.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Custom collection '" + collectionId + "' requires -Dcollection.sources property. " +
+                                                   "Example: -Dcollection.sources='[{\"repo\":\"my-org/docs\",\"branch\":\"main\"}]'");
+            }
+            domains.add(new GenericDocumentDomain(cacheDir, resourcesDir, collectionId, collectionSources));
+            LOG.info("Building custom collection '{}' with GenericDocumentDomain", collectionId);
         }
 
         return domains;
     }
 
     /**
-     * Build default collection sources JSON from registered domains.
-     * Returns a JSON array describing the sources that were actually indexed.
+     * Build default collection sources JSON for apache-camel collection. Returns a JSON array describing the sources
+     * that were actually indexed.
      */
-    private static String buildDefaultCollectionSources(List<DocumentDomain> domains) {
-        // Derive sources from the domains that were actually built
-        // ApacheCamelDomain indexes: apache/camel, apache/camel-quarkus,
-        // apache/camel-spring-boot, and apache/camel-website (for release notes/advisories)
-        return "[{\"repo\":\"apache/camel\"},{\"repo\":\"apache/camel-quarkus\"}," +
-               "{\"repo\":\"apache/camel-spring-boot\"},{\"repo\":\"apache/camel-website\"}]";
+    private static String buildDefaultCollectionSources(String collectionId) {
+        // Only apache-camel has default sources; custom collections require explicit sources
+        if ("apache-camel".equals(collectionId)) {
+            // ApacheCamelDomain indexes: apache/camel, apache/camel-quarkus,
+            // apache/camel-spring-boot, and apache/camel-website (for release notes/advisories)
+            return "[{\"repo\":\"apache/camel\"},{\"repo\":\"apache/camel-quarkus\"}," +
+                   "{\"repo\":\"apache/camel-spring-boot\"},{\"repo\":\"apache/camel-website\"}]";
+        } else {
+            throw new IllegalArgumentException(
+                    "Custom collection '" + collectionId + "' requires -Dcollection.sources property");
+        }
     }
 }

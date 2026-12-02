@@ -112,7 +112,7 @@ component_families:
     entry_points: [-Prebuild-index build, index-release.yml workflow]
     in_model: true
     section: "4.4a"
-    reachability: Its inputs are selected upstream Apache product refs plus camel-website main discovery, trusted; a finding needs hostile upstream content (adversary not in scope) unless the indexer breaks its own path or process boundary.
+    reachability: apache-camel collection inputs are selected upstream Apache product refs plus camel-website main discovery, trusted. Custom collections via GenericDocumentDomain accept operator-selected GitHub repositories through collection.sources property; a finding needs hostile upstream content (adversary not in scope) unless the indexer breaks its own path or process boundary.
 
 processes_inventory_status: Source-audited per-process inventory with concrete implementation references and configuration-scoped runtime evidence in security-verification.md V4; no human sign-off implied.
 

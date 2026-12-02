@@ -87,7 +87,7 @@ public class LuceneSearchService {
                     ? " (fallback enabled but unavailable)"
                     : " (strict mode - set knowledge.index.allow-fallback=true to use mismatched collection)";
 
-            String detailedMessage = String.format(
+            String detailedMessage = String.format(Locale.ROOT,
                     "Failed to open knowledge index for collection '%s' version '%s'%s. %s",
                     requestedCollection, requestedVersion, fallbackHint, e.getMessage());
 
@@ -237,10 +237,10 @@ public class LuceneSearchService {
         // Apply collection selection policy to both legacy and stamped indexes
         String requestedCollection = config.collectionId();
         if (!collectionId.equals(requestedCollection)) {
-            String message = String.format(
+            String message = String.format(Locale.ROOT,
                     "Collection mismatch: requested '%s' but index contains '%s' (version: %s).\n" +
-                                           "Index location: %s\n" +
-                                           "Available collections may be cached at: %s",
+                                                        "Index location: %s\n" +
+                                                        "Available collections may be cached at: %s",
                     requestedCollection, collectionId,
                     collectionVersion != null ? collectionVersion : "unknown",
                     resolvedIndex.dir(),
@@ -371,8 +371,8 @@ public class LuceneSearchService {
     }
 
     /**
-     * Exact component lookup within a domain, with optional runtime filtering.
-     * If domain is null, searches across all domains.
+     * Exact component lookup within a domain, with optional runtime filtering. If domain is null, searches across all
+     * domains.
      */
     public List<SearchResult> lookupComponent(String domain, String component, String sourceVersion, String runtime)
             throws IOException {
@@ -488,8 +488,7 @@ public class LuceneSearchService {
     /**
      * Hybrid BM25 + vector search with an optional hard doc_type filter. sourceVersion/targetVersion/docType are hard
      * (MUST) filters applied to both the BM25 leg and the KNN pre-filter — a soft version boost that mostly works is
-     * worse than a hard filter, because it fails rarely and invisibly.
-     * If domain is null, searches across all domains.
+     * worse than a hard filter, because it fails rarely and invisibly. If domain is null, searches across all domains.
      */
     static List<SearchResult> hybridSearch(
             IndexSearcher searcher, EmbeddingProvider embeddingProvider,
@@ -606,10 +605,7 @@ public class LuceneSearchService {
      * Search by JIRA issue ID (exact match on multi-valued jira_id field).
      */
     public List<SearchResult> searchByJiraId(String jiraId) throws IOException {
-        BooleanQuery query = new BooleanQuery.Builder()
-                .add(new TermQuery(new Term(KnowledgeFields.JIRA_ID, jiraId)), BooleanClause.Occur.MUST)
-                .build();
-
+        TermQuery query = new TermQuery(new Term(KnowledgeFields.JIRA_ID, jiraId));
         return executeSearch(query, 20);
     }
 
@@ -649,12 +645,11 @@ public class LuceneSearchService {
     /** Package-private and static so tests can run it against an in-memory index. */
     static List<ErrataSearchResult> searchByCve(IndexSearcher searcher, String cveId, int maxResults)
             throws IOException {
-        BooleanQuery query = new BooleanQuery.Builder()
+        BooleanQuery.Builder qb = new BooleanQuery.Builder()
                 .add(securityDocTypeClause(), BooleanClause.Occur.MUST)
-                .add(new TermQuery(new Term(KnowledgeFields.CVE_IDS, cveId)), BooleanClause.Occur.MUST)
-                .build();
+                .add(new TermQuery(new Term(KnowledgeFields.CVE_IDS, cveId)), BooleanClause.Occur.MUST);
 
-        return executeErrataSearch(searcher, query, maxResults);
+        return executeErrataSearch(searcher, qb.build(), maxResults);
     }
 
     /**
@@ -768,7 +763,7 @@ public class LuceneSearchService {
             String requestedCollection = config.collectionId();
             if (!"apache-camel".equals(requestedCollection) && !config.allowFallback()) {
                 throw new IOException(
-                        String.format("Failed to resolve collection '%s': %s",
+                        String.format(Locale.ROOT, "Failed to resolve collection '%s': %s",
                                 requestedCollection, e.getMessage()),
                         e);
             }
@@ -786,10 +781,9 @@ public class LuceneSearchService {
                 LOG.info("LuceneSearchService: classpath fallback validated, path = {}, files = {}",
                         classpath, files != null ? files.length : 0);
             } catch (IOException validationError) {
-                // Extracted directory is invalid or empty
+                // Extracted directory is invalid or empty - clean up and rethrow
                 deleteRecursively(classpath);
-                throw new IOException("Classpath extraction produced invalid index: " + validationError.getMessage(),
-                        validationError);
+                throw validationError;
             }
 
             return new IndexDownloader.ResolvedIndex(classpath, true);
@@ -799,12 +793,13 @@ public class LuceneSearchService {
                 deleteRecursively(classpath);
             }
 
-            // Classpath extraction failed - throw the original acquisition error with full context
+            // Classpath extraction failed - throw with full context, preserving the classpath error cause
             if (acquisitionError != null) {
-                throw new IOException("Index acquisition failed and classpath fallback unavailable. " +
-                        "Acquisition error: " + acquisitionError.getMessage() + ". " +
-                        "Classpath error: " + classpathError.getMessage(),
-                        acquisitionError);
+                throw new IOException(
+                        "Index acquisition failed and classpath fallback unavailable. " +
+                                      "Acquisition error: " + acquisitionError.getMessage() + ". " +
+                                      "Classpath error: " + classpathError.getMessage(),
+                        classpathError);
             }
             throw classpathError;
         }

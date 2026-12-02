@@ -273,11 +273,11 @@ public class KnowledgeMcpServer {
     // ── Helpers ─────────────────────────────────────────────────────────
 
     /**
-     * Get the default domain to search. For backward compatibility with apache-camel collection,
-     * returns "apache_camel". For custom collections, returns null to search all domains.
+     * Get the default domain to search. For backward compatibility with apache-camel collection, returns
+     * "apache_camel". For custom collections, returns null to search all domains.
      *
-     * Note: Does not catch exceptions - if searchService failed to initialize,
-     * let the error propagate to the tool's error handler rather than retrying init.
+     * Note: Does not catch exceptions - if searchService failed to initialize, let the error propagate to the tool's
+     * error handler rather than retrying init.
      */
     private String getDefaultDomain() {
         String collectionId = searchService.getCollectionId();

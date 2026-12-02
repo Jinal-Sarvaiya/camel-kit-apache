@@ -108,7 +108,17 @@ public class IndexDownloader {
     }
 
     record Manifest(String version, String sha256, String asset, String embeddingModel, String etag,
-            String collectionVersion) {
+            String collectionId, String collectionVersion) {
+    }
+
+    /**
+     * Exception indicating a verified incompatibility between cached index and manifest. Unlike generic IOExceptions
+     * (network errors, etc.), this should NOT fallback to cache.
+     */
+    static class IndexIncompatibilityException extends IOException {
+        IndexIncompatibilityException(String message) {
+            super(message);
+        }
     }
 
     @Inject
@@ -137,8 +147,8 @@ public class IndexDownloader {
     }
 
     /**
-     * Validate and normalize collection ID to prevent path traversal attacks.
-     * Collection ID must be a safe directory name: ASCII letters, digits, hyphens only.
+     * Validate and normalize collection ID to prevent path traversal attacks. Collection ID must be a safe directory
+     * name: ASCII letters, digits, hyphens only.
      */
     private String validateAndNormalizeCollectionId(String collectionId) throws IOException {
         if (collectionId == null || collectionId.isBlank()) {
@@ -149,7 +159,7 @@ public class IndexDownloader {
         if (!normalized.matches("[a-zA-Z0-9-]+")) {
             throw new IOException(
                     "Invalid collection ID: '" + collectionId + "'. " +
-                    "Must contain only letters, digits, and hyphens.");
+                                  "Must contain only letters, digits, and hyphens.");
         }
         // Prevent reserved names
         if ("current".equals(normalized) || "etag".equals(normalized) || normalized.endsWith(".part")) {
@@ -212,8 +222,11 @@ public class IndexDownloader {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("Index cache update interrupted", e);
+        } catch (IndexIncompatibilityException e) {
+            // Verified incompatibility - do NOT fallback to cache, propagate error
+            throw e;
         } catch (IOException e) {
-            // Re-read after lock/update failure; another process may have activated a version.
+            // Network/unavailable manifest error - can fallback to cache
             Path cachedDir = cachedDirectory(cacheDir);
             if (cachedDir != null) {
                 LOG.warn("Index update failed ({}); using cached version {}", e.toString(),
@@ -282,13 +295,32 @@ public class IndexDownloader {
             manifest = fetchManifest(manifestUri, cacheDir, haveCached ? cachedVersion : null);
             if (location.version() != null
                     && !location.version().equals(manifest == null ? cachedVersion : manifest.version())) {
-                throw new IOException("Index manifest version does not match its release tag");
+                String declaredVersion = manifest != null ? manifest.version() : cachedVersion;
+                throw new IndexIncompatibilityException(
+                        String.format(Locale.ROOT,
+                                "Release version mismatch: requested '%s' but manifest declares '%s'. " +
+                                                   "The pinned release tag does not match the manifest's declared version.",
+                                location.version(), declaredVersion));
             }
             if (manifest == null) {
                 // 304 Not Modified — the cached version is current
                 LOG.info("Knowledge index up to date (version {})", cachedVersion);
                 return new ResolvedIndex(cachedDir, false);
             }
+        } catch (IndexIncompatibilityException e) {
+            // For pinned versions, incompatibility is an error (no fallback)
+            // For unpinned, treat as a failed update and keep working cache
+            if (config.version().isPresent()) {
+                throw e; // Pinned: strict requirement, fail
+            }
+            // Unpinned: treat incompatibility as a failed manifest check
+            if (haveCached) {
+                LOG.warn("Index manifest incompatibility ({}); using cached version {}", e.getMessage(), cachedVersion);
+                return new ResolvedIndex(cachedDir, false);
+            }
+            throw new IOException(
+                    "Cannot resolve index manifest and no matching cached index exists. " + e.getMessage(),
+                    e);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
@@ -305,34 +337,69 @@ public class IndexDownloader {
         }
 
         if (manifest.version().equals(cachedVersion) && haveCached) {
+            // Verify the cached version against the fresh manifest before reactivating
+            // This catches cases where a pinned version was cached but the manifest changed
+            // (e.g., corpus version mismatch, collection ID mismatch)
+            LOG.info("Verifying cached version {} against fresh manifest", cachedVersion);
+            try {
+                verifyStagedIndex(cachedDir, manifest);
+            } catch (IndexIncompatibilityException e) {
+                // Verified incompatibility - do NOT fallback, propagate
+                throw e;
+            } catch (IOException e) {
+                // Verification failed - treat as incompatibility
+                throw new IndexIncompatibilityException(
+                        "Cached index version " + cachedVersion + " failed verification against fresh manifest: " +
+                                                        e.getMessage()
+                                                        + ". The cached snapshot does not match the current manifest declaration. "
+                                                        +
+                                                        "Delete " + cachedDir + " to force re-download.");
+            }
             saveValidator(cacheDir, manifestUri, manifest);
             LOG.info("Knowledge index up to date (version {})", cachedVersion);
             return new ResolvedIndex(cachedDir, false);
         }
 
         Path versionDir = versionDirectory(cacheDir, manifest.version());
-        if (!Files.isDirectory(versionDir)) {
-            downloadAndUnpack(manifestUri, manifest, cacheDir, versionDir);
-        } else {
-            // Verify cached snapshot before reactivating it - must match declared version
-            LOG.info("Version {} already cached, verifying before reactivating", manifest.version());
-            try {
-                verifyStagedIndex(versionDir, manifest);
-            } catch (IOException e) {
-                throw new IOException(
-                        "Cached index version " + manifest.version() + " failed verification: " + e.getMessage() +
-                        ". The cached snapshot does not match the declared manifest. " +
-                        "Delete " + versionDir + " to force re-download.",
-                        e);
+        try {
+            if (!Files.isDirectory(versionDir)) {
+                downloadAndUnpack(manifestUri, manifest, cacheDir, versionDir);
+            } else {
+                // Verify cached snapshot before reactivating it - must match declared version
+                LOG.info("Version {} already cached, verifying before reactivating", manifest.version());
+                try {
+                    verifyStagedIndex(versionDir, manifest);
+                } catch (IOException e) {
+                    throw new IndexIncompatibilityException(
+                            "Cached index version " + manifest.version() + " failed verification: " + e.getMessage() +
+                                                            ". The cached snapshot does not match the declared manifest. "
+                                                            +
+                                                            "Delete " + versionDir + " to force re-download.");
+                }
             }
-        }
 
-        writeAtomically(marker, manifest.version());
-        saveValidator(cacheDir, manifestUri, manifest);
-        // Pruning follows activation and the best-effort validator-save attempt.
-        prune(cacheDir, manifest.version(), cachedVersion);
-        LOG.info("Knowledge index version {} ready at {}", manifest.version(), versionDir);
-        return new ResolvedIndex(versionDir, false);
+            writeAtomically(marker, manifest.version());
+            saveValidator(cacheDir, manifestUri, manifest);
+            // Pruning follows activation and the best-effort validator-save attempt.
+            prune(cacheDir, manifest.version(), cachedVersion);
+            LOG.info("Knowledge index version {} ready at {}", manifest.version(), versionDir);
+            return new ResolvedIndex(versionDir, false);
+        } catch (IndexIncompatibilityException e) {
+            // Staged or downloaded index is incompatible (collection mismatch, format, model, etc.)
+            // For pinned versions, this is an error (strict requirement)
+            // For unpinned, treat as a failed update and keep serving the previous verified index
+            if (config.version().isPresent()) {
+                throw e; // Pinned: strict requirement, fail
+            }
+            // Unpinned: reject bad update, keep serving previous verified snapshot
+            if (haveCached) {
+                LOG.warn("Update rejected due to incompatibility ({}); continuing to serve cached version {}",
+                        e.getMessage(), cachedVersion);
+                return new ResolvedIndex(cachedDir, false);
+            }
+            // No previous cache to fall back to - propagate error
+            throw e;
+        }
     }
 
     private Path cachedDirectory(Path cacheDir) {
@@ -549,15 +616,32 @@ public class IndexDownloader {
                 || dimensions != null && (!dimensions.isIntegralNumber() || !dimensions.canConvertToInt()
                         || dimensions.intValue() != OnnxEmbeddingProvider.DIMENSIONS)
                 || !OnnxEmbeddingProvider.MODEL_ID.equals(root.path("embeddingModel").asText())) {
-            throw new IOException("Index format or embedding model is incompatible with this server");
+            throw new IndexIncompatibilityException("Index format or embedding model is incompatible with this server");
         }
+
+        // Read collection metadata from manifest (backward compat: apache-camel if omitted)
+        String manifestCollectionId = root.path("collectionId").asText(null);
+        if (manifestCollectionId == null) {
+            manifestCollectionId = "apache-camel";
+        }
+
+        // Verify manifest's declared collection matches the requested collection
+        String requestedCollection = config.collectionId();
+        if (!manifestCollectionId.equals(requestedCollection)) {
+            throw new IndexIncompatibilityException(
+                    String.format(Locale.ROOT,
+                            "Collection mismatch in manifest: requested '%s' but manifest declares '%s'. " +
+                                               "Ensure knowledge.index.collection-id matches the published collection.",
+                            requestedCollection, manifestCollectionId));
+        }
+
         // Read optional collectionVersion from manifest (for corpus version validation)
         String collectionVersion = root.path("collectionVersion").asText(null);
         return new Manifest(
                 version, sha256,
                 root.path("asset").asText("knowledge-index.zip"),
                 root.path("embeddingModel").asText(null), etag,
-                collectionVersion);
+                manifestCollectionId, collectionVersion);
     }
 
     private String readValidator(Path cacheDir, URI uri, String cachedVersion) {
@@ -626,9 +710,9 @@ public class IndexDownloader {
     }
 
     /**
-     * Verify that a staged index contains the expected collection metadata before activating it.
-     * Opens the index, reads collection metadata, checks it matches configuration and manifest, then closes.
-     * This prevents mislabeled releases from displacing working snapshots.
+     * Verify that a staged index contains the expected collection metadata before activating it. Opens the index, reads
+     * collection metadata, checks it matches configuration and manifest, then closes. This prevents mislabeled releases
+     * from displacing working snapshots.
      *
      * @param indexDir The directory containing the extracted Lucene index files (unzip strips the archive prefix)
      * @param manifest The manifest that declared this index version
@@ -660,10 +744,11 @@ public class IndexDownloader {
             // Verify the staged index matches the requested collection
             String requestedCollection = config.collectionId();
             if (!indexCollectionId.equals(requestedCollection)) {
-                throw new IOException(String.format(
-                        "Collection mismatch in staged index: requested '%s' but index contains '%s'. " +
-                        "The downloaded release is mislabeled or intended for a different collection.",
-                        requestedCollection, indexCollectionId));
+                throw new IndexIncompatibilityException(
+                        String.format(Locale.ROOT,
+                                "Collection mismatch in staged index: requested '%s' but index contains '%s'. " +
+                                                   "The downloaded release is mislabeled or intended for a different collection.",
+                                requestedCollection, indexCollectionId));
             }
 
             // Verify the embedded corpus version matches the manifest's declared version
@@ -672,17 +757,20 @@ public class IndexDownloader {
             if (manifest.collectionVersion() != null) {
                 // Manifest declares a corpus version - enforce strict matching
                 if (indexCollectionVersion == null) {
-                    throw new IOException(String.format(
-                            "Manifest declares corpus version '%s' but index has no embedded version. " +
-                            "The index may be from an older build that didn't stamp corpus versions.",
-                            manifest.collectionVersion()));
+                    throw new IndexIncompatibilityException(
+                            String.format(Locale.ROOT,
+                                    "Manifest declares corpus version '%s' but index has no embedded version. " +
+                                                       "The index may be from an older build that didn't stamp corpus versions.",
+                                    manifest.collectionVersion()));
                 }
                 if (!indexCollectionVersion.equals(manifest.collectionVersion())) {
-                    throw new IOException(String.format(
-                            "Corpus version mismatch: manifest declares '%s' but index contains '%s'. " +
-                            "The downloaded release archive does not match its declared version. " +
-                            "This can happen if the wrong archive was uploaded to the release.",
-                            manifest.collectionVersion(), indexCollectionVersion));
+                    throw new IndexIncompatibilityException(
+                            String.format(Locale.ROOT,
+                                    "Corpus version mismatch: manifest declares '%s' but index contains '%s'. " +
+                                                       "The downloaded release archive does not match its declared version. "
+                                                       +
+                                                       "This can happen if the wrong archive was uploaded to the release.",
+                                    manifest.collectionVersion(), indexCollectionVersion));
                 }
             } else {
                 // Legacy manifest without collectionVersion (apache-camel before this feature)

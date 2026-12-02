@@ -98,12 +98,26 @@ class IndexDiscoveryTest {
 
     private ObjectNode release(String version) throws Exception {
         Path dir = Files.createDirectories(tmp.resolve(version));
+
+        // Create a real Lucene index for the fixture
+        Path indexSource = Files.createTempDirectory(tmp, "index-source-");
+        LuceneTestFixtures.createMinimalIndex(indexSource, version);
+
+        // Package the index into a zip
         Path zip = dir.resolve("knowledge-index.zip");
         try (var out = new ZipOutputStream(Files.newOutputStream(zip))) {
-            out.putNextEntry(new ZipEntry("knowledge-index/segments_1"));
-            out.write(version.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            out.closeEntry();
+            java.nio.file.Files.walk(indexSource).filter(Files::isRegularFile).forEach(file -> {
+                try {
+                    String relativePath = indexSource.relativize(file).toString();
+                    out.putNextEntry(new ZipEntry("knowledge-index/" + relativePath));
+                    Files.copy(file, out);
+                    out.closeEntry();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
         }
+
         String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(zip)));
         Files.writeString(dir.resolve("index.json"), mapper.createObjectNode().put("version", version)
                 .put("sha256", sha).put("asset", "knowledge-index.zip").put("formatVersion", 1)

@@ -64,7 +64,7 @@ jobs:
           chmod +x "$launcher"
           common=(--plugin "org.apache.camel:camel-jbang-plugin-kit:$kit_version" --maven-repository "$HOME/.m2/repository")
           PATH="$JAVA_HOME/bin:/usr/bin:/bin" python3 tools/verify_camel_launcher.py --launcher "$launcher" \
-            "${common[@]}" --work-dir "$RUNNER_TEMP/kit-launcher" --knowledge-index "$PWD/knowledge/index/src/main/resources/knowledge-index"
+            "${common[@]}" --work-dir "$RUNNER_TEMP/kit-launcher" --knowledge-index "$PWD/knowledge/mcp/src/test/resources/lucene-9.12.1"
 
           # Use the same JBang distribution as the published snapshot smoke test.
           container=$(docker create docker.io/jbangdev/jbang-action:0.139.3@sha256:f5d2d51955d4b6c8ed005b880e6b5f48f0322585298d7e3c146f8241e2d44b01)

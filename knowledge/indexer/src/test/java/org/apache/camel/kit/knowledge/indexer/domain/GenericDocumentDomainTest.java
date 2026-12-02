@@ -10,10 +10,14 @@ import org.apache.camel.kit.knowledge.indexer.GitRepoFetcher;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.storage.file.FileBasedConfig;
+import org.eclipse.jgit.util.FS;
+import org.eclipse.jgit.util.SystemReader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * Incorrect file type filtering
  */
 @Timeout(30)
+@Isolated("tagAndBranchCheckoutsAreSeparate modifies JVM-wide SystemReader")
 class GenericDocumentDomainTest {
 
     private static final PersonIdent IDENTITY = new PersonIdent("Test fixture", "fixture@example.invalid");
@@ -65,7 +70,7 @@ class GenericDocumentDomainTest {
     /**
      * Regression test for tag → branch → tag collision. Tests that production directory naming with ref kind prevents
      * collisions when tag and branch have the same name. Uses GenericDocumentDomain.buildChunks() to exercise the
-     * production cache decision.
+     * production cache decision. Installs a test-scoped JGit config to avoid writing to the global config.
      */
     @Test
     void tagAndBranchCheckoutsAreSeparate() throws Exception {
@@ -95,12 +100,26 @@ class GenericDocumentDomainTest {
             String repoUrl = upstreamPath.toUri().toString();
             String githubUrl = "https://github.com/test-fixture-collision/test-repo";
 
-            // Configure git to rewrite the test URL to the local fixture
-            Process configSet = new ProcessBuilder(
-                    "git", "config", "--global",
-                    "url." + repoUrl + ".insteadOf", githubUrl)
-                    .start();
-            assertEquals(0, configSet.waitFor(), "Failed to set git URL rewrite");
+            // Create test-scoped Git config under @TempDir
+            Path configPath = tempDir.resolve("test-git-config");
+            FileBasedConfig testConfig = new FileBasedConfig(configPath.toFile(), FS.DETECTED);
+            testConfig.setString("url", repoUrl, "insteadOf", githubUrl);
+            testConfig.save();
+
+            // Install a SystemReader that uses the test config
+            SystemReader originalReader = SystemReader.getInstance();
+            SystemReader testReader = new SystemReader.Delegate(originalReader) {
+                @Override
+                public FileBasedConfig openSystemConfig(org.eclipse.jgit.lib.Config parent, FS fs) {
+                    return testConfig;
+                }
+
+                @Override
+                public FileBasedConfig openUserConfig(org.eclipse.jgit.lib.Config parent, FS fs) {
+                    return testConfig;
+                }
+            };
+            SystemReader.setInstance(testReader);
 
             try {
                 // Build chunks through GenericDocumentDomain (production path)
@@ -138,12 +157,8 @@ class GenericDocumentDomainTest {
                         "Third read (tag again) must have tag content (ref kind prevents collision)");
 
             } finally {
-                // Clean up git config
-                Process configUnset = new ProcessBuilder(
-                        "git", "config", "--global", "--unset",
-                        "url." + repoUrl + ".insteadOf")
-                        .start();
-                configUnset.waitFor();
+                // Restore original SystemReader
+                SystemReader.setInstance(originalReader);
             }
 
         } finally {

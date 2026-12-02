@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.camel.kit.catalog.CitrusSchemaDownloader;
 import org.apache.camel.kit.config.AgentConfig;
 import org.apache.camel.kit.config.AgentRegistry;
+import org.apache.camel.kit.config.CamelCli;
 import org.apache.camel.kit.config.DistributionConfig;
 import org.apache.camel.kit.generator.AgentGenerator;
 import org.apache.camel.kit.generator.AgentGeneratorFactory;
@@ -74,7 +75,8 @@ public class InitService {
         ManagedFiles files = managedFiles(request);
         InitContext genCtx = new InitContext(
                 agent, request.agentName(), commandsDir, skillsDir, targetDir,
-                request.commandPrefix(), request.distribution(), request.withCitrusMcp(), request.printer(), files);
+                request.commandPrefix(), request.distribution(), request.withCitrusMcp(), request.printer(), files,
+                request.cli());
         requireConfinedOutputs(targetDir, genCtx, isExistingCamelProject(targetDir, request.sourcePlatform()));
         var prepared = AgentGeneratorFactory.create(request.agentName()).prepareCatalog(genCtx, true);
 
@@ -93,9 +95,23 @@ public class InitService {
         for (Map.Entry<Path, ManagedFiles.Action> wrapperFile : mavenWrapperPlan(targetDir, files).entrySet()) {
             changes.add(change(targetDir, wrapperFile.getKey(), wrapperFile.getValue()));
         }
+        for (String name : CamelCli.ASSETS) {
+            Path asset = targetDir.resolve(".camel-kit/mcp").resolve(name);
+            if (request.cli().launcher()) {
+                changes.add(change(targetDir, asset,
+                        Files.exists(asset) ? ManagedFiles.Action.REFRESH : ManagedFiles.Action.CREATE));
+            } else if (Files.exists(asset)) {
+                changes.add(change(targetDir, asset,
+                        CamelCli.installedAsset(asset)
+                                && !CamelCli.otherAgentUsesRunner(targetDir, agent.mcpConfigPath())
+                                        ? ManagedFiles.Action.REMOVE : ManagedFiles.Action.PRESERVE));
+            }
+        }
         Path mcpConfig = targetDir.resolve(agent.mcpConfigPath());
         changes.add(change(targetDir, mcpConfig,
-                Files.exists(mcpConfig) ? ManagedFiles.Action.MERGE : ManagedFiles.Action.CREATE));
+                !Files.exists(mcpConfig) ? ManagedFiles.Action.CREATE
+                        : files.requestedMcpTools(agent.mcpConfigPath()) ? ManagedFiles.Action.RESET_TOOLS
+                        : ManagedFiles.Action.MERGE));
         return changes;
     }
 
@@ -161,7 +177,8 @@ public class InitService {
         InitContext genCtx = new InitContext(
                 agent, request.agentName(), commandsDir,
                 skillsDir, targetDir,
-                request.commandPrefix(), request.distribution(), request.withCitrusMcp(), request.printer(), files);
+                request.commandPrefix(), request.distribution(), request.withCitrusMcp(), request.printer(), files,
+                request.cli());
         AgentGenerator generator = AgentGeneratorFactory.create(request.agentName());
         requireConfinedOutputs(targetDir, genCtx, isExistingProject);
         var prepared = generator.prepareCatalog(genCtx, false);
@@ -308,6 +325,13 @@ public class InitService {
                 "forage.version")) {
             config.remove(key);
         }
+        config.setProperty("camel.cli", request.cli().mode());
+        config.setProperty("camel.mcp.version", request.distribution().camelMcpVersion());
+        config.setProperty("camel.mcp.repos", request.distribution().camelMcpRepos());
+        config.setProperty("knowledge.mcp.group-id", request.distribution().knowledgeMcpGroupId());
+        config.setProperty("knowledge.mcp.version", request.distribution().knowledgeMcpVersion());
+        config.setProperty("knowledge.mcp.repos", request.distribution().knowledgeMcpRepos());
+        config.setProperty("citrus.mcp.repos", request.distribution().citrusMcpRepos());
         config.setProperty("project.name", name);
         config.setProperty("project.type", isExistingProject ? "existing" : "greenfield");
         config.setProperty("project.command-prefix", request.commandPrefix());

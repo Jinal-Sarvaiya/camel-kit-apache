@@ -153,6 +153,60 @@ class TargetRuntimeProfileTest {
         }
     }
 
+    @Test
+    void destinationChoiceDeterminesBomSelectionNotSource() throws Exception {
+        // Red Hat source → community Spring Boot destination: must skip Red Hat BOM selection, preserve source
+        var redhatSourceCommunitydest = """
+                project.runtime=spring-boot
+                project.camelVersion=4.14.4.redhat-00008
+                project.applicationBom=com.redhat.camel.springboot.platform:camel-spring-boot-bom:4.14.4.redhat-00010
+                target.runtime=spring-boot
+                target.camelVersion=4.22.1
+                target.applicationBom=org.apache.camel.springboot:camel-spring-boot-bom:4.22.1
+                target.catalogBom=org.apache.camel.springboot:camel-catalog-provider-springboot:4.22.1
+                target.springBootVersion=4.1.1
+                camel.catalog.repos=https://example.org/releases
+                """;
+        var props1 = new Properties();
+        props1.load(new StringReader(redhatSourceCommunitydest));
+        var profile1 = TargetRuntimeProfile.resolve(props1, true);
+        // Source preserved
+        assertEquals("4.14.4.redhat-00008", props1.getProperty("project.camelVersion"));
+        assertEquals("com.redhat.camel.springboot.platform:camel-spring-boot-bom:4.14.4.redhat-00010",
+                props1.getProperty("project.applicationBom"));
+        // Destination uses community BOM
+        assertEquals("4.22.1", profile1.camelVersion());
+        assertEquals("org.apache.camel.springboot:camel-spring-boot-bom:4.22.1", profile1.applicationBom());
+        assertEquals("org.apache.camel.springboot:camel-catalog-provider-springboot:4.22.1",
+                profile1.catalog().platformBom());
+
+        // Community source → Red Hat Spring Boot destination: must require Red Hat BOM and provider, preserve source
+        var communitySourceRedhatDest = """
+                project.runtime=spring-boot
+                project.camelVersion=4.18.4
+                project.applicationBom=org.apache.camel.springboot:camel-spring-boot-bom:4.18.4
+                target.runtime=spring-boot
+                target.camelVersion=4.14.4.redhat-00008
+                target.applicationBom=com.redhat.camel.springboot.platform:camel-spring-boot-bom:4.14.4.redhat-00010
+                target.catalogBom=org.apache.camel.springboot:camel-catalog-provider-springboot:4.14.4.redhat-00010
+                target.springBootVersion=3.5.11
+                camel.catalog.repos=https://example.org/releases
+                """;
+        var props2 = new Properties();
+        props2.load(new StringReader(communitySourceRedhatDest));
+        var profile2 = TargetRuntimeProfile.resolve(props2, true);
+        // Source preserved
+        assertEquals("4.18.4", props2.getProperty("project.camelVersion"));
+        assertEquals("org.apache.camel.springboot:camel-spring-boot-bom:4.18.4",
+                props2.getProperty("project.applicationBom"));
+        // Destination uses Red Hat platform BOM
+        assertEquals("4.14.4.redhat-00008", profile2.camelVersion());
+        assertEquals("com.redhat.camel.springboot.platform:camel-spring-boot-bom:4.14.4.redhat-00010",
+                profile2.applicationBom());
+        assertEquals("org.apache.camel.springboot:camel-catalog-provider-springboot:4.14.4.redhat-00010",
+                profile2.catalog().platformBom());
+    }
+
     private static ObjectNode evidence(TargetRuntimeProfile profile) {
         ObjectNode args = JSON.valueToTree(profile.catalog());
         ObjectNode evidence = JSON.createObjectNode();

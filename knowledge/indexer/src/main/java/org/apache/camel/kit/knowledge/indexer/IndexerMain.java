@@ -159,7 +159,7 @@ public class IndexerMain {
         String escapedCollectionVersion = collectionVersion.replace("\"", "\\\"");
         // collection_sources is already JSON, so include it as-is
         String json = String.format(Locale.ROOT,
-                "{%n  \"formatVersion\": 1,%n  \"embeddingDimensions\": 384,%n"
+                "{%n  \"formatVersion\": 2,%n  \"embeddingDimensions\": 384,%n"
                                                  + "  \"embeddingModel\": \"%s\",%n  \"docCount\": %d,%n  \"camelVersions\": [%s],%n"
                                                  + "  \"collectionId\": \"%s\",%n  \"collectionVersion\": \"%s\",%n"
                                                  + "  \"collectionSources\": %s,%n"

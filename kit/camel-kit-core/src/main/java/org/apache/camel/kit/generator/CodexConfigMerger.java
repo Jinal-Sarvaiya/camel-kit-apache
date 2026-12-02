@@ -5,12 +5,22 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Consumer;
 
 import org.tomlj.Toml;
 import org.tomlj.TomlParseResult;
 import org.tomlj.TomlTable;
 
 final class CodexConfigMerger {
+
+    private final boolean resetTools;
+
+    private final Consumer<String> narrowerList;
+
+    CodexConfigMerger(boolean resetTools, Consumer<String> narrowerList) {
+        this.narrowerList = narrowerList;
+        this.resetTools = resetTools;
+    }
 
     static final String BEGIN_MARKER = "# BEGIN CAMEL-KIT MANAGED MCP SERVERS";
     static final String END_MARKER = "# END CAMEL-KIT MANAGED MCP SERVERS";
@@ -99,12 +109,53 @@ final class CodexConfigMerger {
         }
 
         if (hasBlock) {
-            return before + managedBlock + after;
+            return before + retainToolRestrictions(existing.substring(begin, end), managedBlock, citrusEnabled) + after;
         }
         return existing + (existing.endsWith(System.lineSeparator())
                 ? System.lineSeparator()
                 : System.lineSeparator() + System.lineSeparator())
                + managedBlock;
+    }
+
+    private String retainToolRestrictions(String previous, String generated, boolean citrusEnabled) throws IOException {
+        var old = Toml.parse(previous);
+        var next = Toml.parse(generated);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String name : managedServers(citrusEnabled)) {
+            String key = "mcp_servers." + name;
+            TomlTable source = old.getTable(key);
+            if (source == null)
+                continue;
+            var allowed = next.getArray(key + ".enabled_tools").toList();
+            var enabled = !resetTools && source.get("enabled_tools") instanceof org.tomlj.TomlArray tools
+                    ? tools.toList() : allowed;
+            if (allowed.containsAll(enabled) && !enabled.containsAll(allowed))
+                narrowerList.accept(name);
+            if (allowed.equals(enabled) && source.get("disabled_tools") == null
+                    && !Boolean.FALSE.equals(source.get("enabled"))) {
+                continue;
+            }
+            StringBuilder restrictions = new StringBuilder();
+            if (allowed.containsAll(enabled)) {
+                restrictions.append("enabled_tools = ").append(json.writeValueAsString(enabled)).append("\n");
+            }
+            if (source.get("disabled_tools") instanceof org.tomlj.TomlArray disabled
+                    && disabled.toList().stream().allMatch(String.class::isInstance)) {
+                restrictions.append("disabled_tools = ").append(json.writeValueAsString(disabled.toList()))
+                        .append("\n");
+            }
+            if (Boolean.FALSE.equals(source.get("enabled")))
+                restrictions.append("enabled = false\n");
+            String table = "[mcp_servers." + name + "]";
+            int start = generated.indexOf(table);
+            int toolsStart = generated.indexOf("enabled_tools = ", start);
+            int end = generated.indexOf('\n', toolsStart) + 1;
+            if (!allowed.containsAll(enabled)) {
+                restrictions.insert(0, generated.substring(toolsStart, end));
+            }
+            generated = generated.substring(0, toolsStart) + restrictions + generated.substring(end);
+        }
+        return generated;
     }
 
     private void validateToml(String content, String source) throws IOException {

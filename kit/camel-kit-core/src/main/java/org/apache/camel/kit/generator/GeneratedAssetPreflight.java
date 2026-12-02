@@ -6,6 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import org.apache.camel.kit.config.AgentRegistry;
+import org.apache.camel.kit.config.CamelCli;
 import org.apache.camel.kit.util.ConfinedPaths;
 import org.apache.camel.kit.workflow.WorkflowManifestLoader;
 
@@ -19,6 +20,9 @@ public final class GeneratedAssetPreflight {
         Set<Path> outputs = new LinkedHashSet<>();
         outputs.add(ctx.projectDir().resolve("AGENTS.md"));
         outputs.add(ctx.skillsDir());
+        for (String asset : CamelCli.ASSETS) {
+            outputs.add(ctx.projectDir().resolve(".camel-kit/mcp").resolve(asset));
+        }
         outputs.add(ctx.projectDir().resolve(ctx.agent().mcpConfigPath()));
         for (var command : workflow.generatedCommandStubs()) {
             if (ctx.agent().generatesCommandStubs() || command.isSkillOnly(ctx.agentName())) {

@@ -71,6 +71,13 @@ The workflow runs `help:effective-pom` on the leaf module and passes the output 
 `camel-kit target --migration --check-effective-pom <xml>`. It then checks the xref:mcp.adoc#binding[required catalog].
 A change to any profile field requires fresh evidence for the new selection.
 
+When migrating from Red Hat product sources (Fuse, Red Hat Build of Apache Camel), you are responsible for verifying
+version compatibility of non-Camel ecosystem dependencies such as ActiveMQ Classic, Artemis/AMQ, Apicurio and 3scale
+against the selected target Camel version. Direct migrations record these dependencies as assumptions in the generated
+`MIGRATION.md` note; planned migrations create a `MIG-###` row in `migration-analysis.md` with the detected dependency,
+its evidence and a validation requirement. Consult Red Hat product compatibility matrices at
+https://access.redhat.com/ when selecting compatible versions.
+
 [[run]]
 == Run the migration
 

@@ -134,8 +134,8 @@ public class IndexDownloader {
     }
 
     /**
-     * Get the release tag prefix for the current collection. Format: knowledge-index-v1-{collectionId}- for custom
-     * collections or knowledge-index-v1- for the default apache-camel collection (backward compat)
+     * Get the release tag prefix for the current collection. Format: knowledge-index-v2-{collectionId}- for custom
+     * collections or knowledge-index-v2- for the default apache-camel collection (backward compat)
      */
     private String getReleasePrefix() {
         String collectionId = config.collectionId();
@@ -1010,7 +1010,7 @@ public class IndexDownloader {
         }
     }
 
-    /** Unzips, stripping the single top-level directory the archive is rooted at (e.g. "knowledge-index/"). */
+    /** Unzips, stripping the single top-level directory the archive is rooted at (e.g. "knowledge-index-v2/"). */
     private void unzip(Path zipFile, Path targetDir) throws IOException {
         Files.createDirectories(targetDir);
         try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zipFile))) {

@@ -101,6 +101,8 @@ public final class ManagedFiles {
         MOVE,
         /** Camel-Kit's block is added to, or replaced inside, a file that also holds the user's content. */
         MERGE,
+        /** Merge managed MCP servers and restore the generated tool allowlists. */
+        RESET_TOOLS,
         /** The file belongs to the user and is left untouched. */
         PRESERVE,
         /** A file retired from the catalog still matches the installed content. */
@@ -176,7 +178,9 @@ public final class ManagedFiles {
                 selectedDirectory
                         = (inSkills || inCommands) && selected.stream().anyMatch(p -> Path.of(p).startsWith(directory));
             }
-            if (!isShared(key) && !selected.contains(key) && !selectedDirectory) {
+            if (!isShared(key) && !selected.contains(key) && !selectedDirectory
+                    && (agentName == null || Set.of("antigravity", "opencode").contains(agentName)
+                            || !key.equals(AgentRegistry.get(agentName).mcpConfigPath()))) {
                 Set<String> shared = new TreeSet<>(MERGED);
                 shared.addAll(TRACKED);
                 throw new IllegalArgumentException(
@@ -627,6 +631,13 @@ public final class ManagedFiles {
         Set<String> unused = new TreeSet<>(replace);
         unused.removeAll(usedReplacements);
         return unused;
+    }
+
+    public boolean requestedMcpTools(String configPath) {
+        if (!replace.contains(configPath))
+            return false;
+        usedReplacements.add(configPath);
+        return true;
     }
 
     /** Persists the ledger. Entries are sorted and carry no timestamp so the file is stable under version control. */

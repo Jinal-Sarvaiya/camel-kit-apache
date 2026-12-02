@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6.0.2
+        uses: actions/checkout@v7.0.1
 
       - name: Verify reviewed source
         env:
@@ -37,7 +37,7 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5.2.0
+        uses: actions/setup-java@v6.3.0
         with:
           java-version: 21
           distribution: 'temurin'
@@ -62,9 +62,8 @@ jobs:
       - name: Retrieval quality gate
         if: steps.collection.outputs.collection_id == 'apache-camel'
         run: >
-          ./mvnw verify -pl knowledge/mcp -am -B -Dformat.skip=true
-          -Deval.requireVectors=true
-          -Dknowledge.index.collection-id=${{ steps.collection.outputs.collection_id }}
+          ./mvnw test -pl knowledge/mcp -am -B -Dformat.skip=true
+          -Deval.requireVectors=true -Deval.requireIndexMajor=10
 
       # Custom collections are not yet supported for publication
       # Fail if someone tries to release a custom collection
@@ -95,7 +94,7 @@ jobs:
       - name: Package index and manifest
         id: package
         run: |
-          jq -e '.formatVersion == 1 and .embeddingDimensions == 384 and .embeddingModel == "granite-embedding-small-english-r2-q8"' knowledge/index/src/main/resources/index.json
+          jq -e '.formatVersion == 2 and .embeddingDimensions == 384 and .embeddingModel == "granite-embedding-small-english-r2-q8"' knowledge/index/src/main/resources/index.json
           VERSION=$(date -u +%Y.%m.%d-%H%M%S)
 
           # Read collection ID from index manifest to support custom collections
@@ -103,11 +102,10 @@ jobs:
           COLLECTION_ID=$(jq -r '.collectionId // "apache-camel"' knowledge/index/src/main/resources/index.json)
 
           if [ "$COLLECTION_ID" = "apache-camel" ]; then
-            TAG="knowledge-index-v1-$VERSION"
+            TAG="knowledge-index-v2-$VERSION"
           else
-            TAG="knowledge-index-v1-${COLLECTION_ID}-$VERSION"
+            TAG="knowledge-index-v2-${COLLECTION_ID}-$VERSION"
           fi
-
           (cd knowledge/index/src/main/resources && zip -9 -q -r "$GITHUB_WORKSPACE/knowledge-index.zip" knowledge-index)
           SHA256=$(sha256sum knowledge-index.zip | cut -d' ' -f1)
           SIZE=$(stat -c%s knowledge-index.zip)

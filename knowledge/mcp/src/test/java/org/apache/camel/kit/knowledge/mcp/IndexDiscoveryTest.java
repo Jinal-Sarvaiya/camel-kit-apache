@@ -123,7 +123,7 @@ class IndexDiscoveryTest {
                 .put("sha256", sha).put("asset", "knowledge-index.zip").put("formatVersion", 1)
                 .put("embeddingDimensions", 384).put("embeddingModel", "granite-embedding-small-english-r2-q8")
                 .toString());
-        ObjectNode result = mapper.createObjectNode().put("tag_name", "knowledge-index-v1-" + version)
+        ObjectNode result = mapper.createObjectNode().put("tag_name", "knowledge-index-v2-" + version)
                 .put("draft", false).put("prerelease", false);
         result.putArray("assets").addObject().put("name", "index.json")
                 .put("browser_download_url", dir.resolve("index.json").toUri().toString());
@@ -149,7 +149,7 @@ class IndexDiscoveryTest {
         pin = "2026.10.01-120000";
         pinned = release(pin);
         assertEquals(pin, downloader().resolve().dir().getFileName().toString());
-        assertEquals("/releases/tags/knowledge-index-v1-" + pin, requestedPath);
+        assertEquals("/releases/tags/knowledge-index-v2-" + pin, requestedPath);
         status = 503;
         assertEquals(pin, downloader().resolve().dir().getFileName().toString());
         pin = "2026.09.01-120000";
@@ -165,7 +165,7 @@ class IndexDiscoveryTest {
 
     @Test
     void tagAndManifestMustAgree() throws Exception {
-        releases.add(release("2026.10.01-120000").put("tag_name", "knowledge-index-v1-2026.10.26-120000"));
+        releases.add(release("2026.10.01-120000").put("tag_name", "knowledge-index-v2-2026.10.26-120000"));
         assertThrows(IOException.class, () -> downloader().resolve());
         assertFalse(Files.exists(tmp.resolve("cache/current")));
     }

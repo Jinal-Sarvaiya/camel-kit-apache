@@ -280,6 +280,29 @@ class GraphBuilderTest {
                 "Parser diagnostic should identify order-processing.xml");
     }
 
+    @Test
+    void packYamlLoadingFailsWhenParserNotRegistered() {
+        // Per review feedback: Validate that parsers MUST come from pack.yaml registration.
+        // If you create a GraphBuilder without the Mule parser registered (no pack.yaml),
+        // then Mule files won't be parsed — proving parsers come from pack descriptors, not fallback.
+
+        // Build with an EMPTY parser map (bypassing pack.yaml auto-loading)
+        GraphBuilder emptyBuilder = new GraphBuilder(Map.of());
+        GraphBuildResult result = emptyBuilder.buildWithDiagnostics(TEST_PROJECT.resolve("mule3"));
+
+        // The build should still succeed (no parser failures)
+        assertTrue(result.successful(), result::failureSummary);
+
+        // But there should be NO Mule flow nodes, since MuleXmlFlowParser wasn't registered
+        assertFalse(result.graph().hasNode("mule-flow:legacy-order-flow"),
+                "Without pack.yaml registration, Mule parser should not load and no Mule flows should be detected");
+
+        // And there should be NO diagnostic for MuleXmlFlowParser (parser wasn't registered)
+        assertTrue(result.diagnostics().stream()
+                .noneMatch(d -> "MuleXmlFlowParser".equals(d.parserName())),
+                "MuleXmlFlowParser diagnostic should not exist when parser is not registered via pack.yaml");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", "XML", ".xml", "dir/xml", "dir\\xml"})
     void rejectsInvalidExtensionsWithTheProviderId(String extension) {

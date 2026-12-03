@@ -75,11 +75,13 @@ public class CamelUpgradePack implements MigrationPack {
     public List<String> getMigrationGuides() {
         // Parsers registered via pack.yaml descriptor
         // See camel-upgrade-pack/src/main/resources/META-INF/camel-kit/packs/camel-upgrade/pack.yaml
+        // Per review feedback: Point to shipped guides in the packaged catalog
         return List.of(
-                "skills/camel-migrate/guides/camel-2x-to-4x.md",
-                "skills/camel-migrate/guides/camel-3x-to-4x.md",
-                "skills/camel-migrate/guides/camel-component-changes.md",
-                "skills/camel-migrate/guides/camel-yaml-dsl.md");
+                "skills/camel-migrate/guides/camel-version-phase1.md",
+                "skills/camel-migrate/guides/camel-version-phase2.md",
+                "skills/camel-migrate/guides/camel2-component-mapping.md",
+                "skills/camel-migrate/guides/camel2-eip-mapping.md",
+                "skills/camel-migrate/guides/camel2-platform-changes.md");
     }
 
     @Override

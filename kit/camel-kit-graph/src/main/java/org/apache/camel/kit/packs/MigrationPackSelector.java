@@ -108,12 +108,13 @@ public class MigrationPackSelector {
     }
 
     /**
-     * Get user-friendly prompt for ambiguous projects.
+     * Get user-friendly prompt for ambiguous projects with source path.
      *
-     * @param  graph Project graph
-     * @return       List of detected packs with confidence scores
+     * @param  graph      Project graph
+     * @param  sourcePath Path to the source directory being analyzed
+     * @return            List of detected packs with confidence scores
      */
-    public List<PackDetectionResult> getDetectionResults(ProjectGraph graph) {
+    public List<PackDetectionResult> getDetectionResults(ProjectGraph graph, java.nio.file.Path sourcePath) {
         return detectAll(graph).entrySet().stream()
                 .filter(entry -> entry.getValue() >= CONFIDENCE_THRESHOLD)
                 .sorted(Map.Entry.<MigrationPack, Double>comparingByValue().reversed())
@@ -121,30 +122,46 @@ public class MigrationPackSelector {
                         entry.getKey().packId(),
                         entry.getKey().displayName(),
                         entry.getValue(),
-                        entry.getKey().detectVersion(graph).orElse("unknown")))
+                        entry.getKey().detectVersion(graph).orElse("unknown"),
+                        sourcePath))
                 .collect(Collectors.toList());
     }
 
     /**
-     * Result of pack detection for UI/CLI display.
+     * Get detection results without source path (backward compatibility).
+     *
+     * @deprecated Use getDetectionResults(graph, sourcePath) instead
+     */
+    @Deprecated
+    public List<PackDetectionResult> getDetectionResults(ProjectGraph graph) {
+        return getDetectionResults(graph, null);
+    }
+
+    /**
+     * Result of pack detection for UI/CLI display. Per review feedback: Includes source path so users can choose
+     * migration per directory.
      */
     public static class PackDetectionResult {
         public final String packId;
         public final String displayName;
         public final double confidence;
         public final String detectedVersion;
+        public final java.nio.file.Path sourcePath;
 
-        public PackDetectionResult(String packId, String displayName, double confidence, String detectedVersion) {
+        public PackDetectionResult(String packId, String displayName, double confidence, String detectedVersion,
+                                   java.nio.file.Path sourcePath) {
             this.packId = packId;
             this.displayName = displayName;
             this.confidence = confidence;
             this.detectedVersion = detectedVersion;
+            this.sourcePath = sourcePath;
         }
 
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "%s (v%s, confidence: %.1f%%)",
-                    displayName, detectedVersion, confidence * 100);
+            String pathStr = sourcePath != null ? " at " + sourcePath : "";
+            return String.format(Locale.ROOT, "%s (v%s, confidence: %.1f%%%s)",
+                    displayName, detectedVersion, confidence * 100, pathStr);
         }
     }
 }

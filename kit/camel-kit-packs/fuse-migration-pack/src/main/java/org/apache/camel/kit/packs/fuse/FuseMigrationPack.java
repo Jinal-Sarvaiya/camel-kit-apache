@@ -55,11 +55,12 @@ public class FuseMigrationPack implements MigrationPack {
     public List<String> getMigrationGuides() {
         // Parsers registered via pack.yaml descriptor
         // See fuse-migration-pack/src/main/resources/META-INF/camel-kit/packs/fuse/pack.yaml
+        // Per review feedback: Point to shipped guides (Fuse 6/7 used Camel 2.x, so camel2 guides apply)
         return List.of(
-                "skills/camel-migrate/guides/fuse-6x-migration.md",
-                "skills/camel-migrate/guides/fuse-7x-migration.md",
-                "skills/camel-migrate/guides/fuse-to-camel4.md",
-                "skills/camel-migrate/guides/fuse-redhat-components.md");
+                "skills/camel-migrate/guides/camel-version-phase1.md",
+                "skills/camel-migrate/guides/camel-version-phase2.md",
+                "skills/camel-migrate/guides/camel2-component-mapping.md",
+                "skills/camel-migrate/guides/camel2-platform-changes.md");
     }
 
     @Override

@@ -111,7 +111,7 @@ metadata; Kit configures it for each harness, and it also serves MCP clients tha
   | **G. Generated integration projects** (routes, `pom.xml`, Citrus tests, Maven wrapper, agent configuration) | output of the agent and of Ship | Run wherever the developer runs them | **Out** as running software — Apache Camel's model (§4.3). **In** only for what Camel-Kit's gates *claim* about them (§4.8 P10, §4.9). |
   | **H. Shipped but unsupported** — `examples/` (pointer README), `tools/` (release and mirror scripts), `camel-kit-dispatch/` (not in the Maven reactor), `src/test/**` fixtures, `.idea/`, `camel-kit.gif`, GitHub workflows | n/a | n/a | **Out** (§4.3) |
   | **K. Knowledge product** — MCP server (`knowledge/mcp`), index acquisition (`IndexDownloader`), bundled embedding model and reranker (`knowledge/embedding`, `knowledge/schema`), the reviewed index (`knowledge/index`, published as `knowledge-index-v2-*` releases, with v1 retained for older readers) | launched by the harness through `jbang` or run with `java -jar`; `camel_docs_*` tools | stdio by default; HTTPS to the GitHub releases API and release assets (or a configured manifest URL) on the first query; writable cache under `~/.camel-kit/knowledge-index-v2`; a private temp directory for the ONNX model | **In** — §4.4a |
-  | **K2. Knowledge indexer** (`knowledge/indexer`) — maintainer build tool that produces the index data | `-Prebuild-index` build, `index-release.yml` workflow | git clones from GitHub, Maven Central, Apache JIRA, NVD and CIRCL; writes indexer caches and the index | **In** as the producer of the index; its inputs are trusted upstream Apache sources (§4.3, §4.4a) |
+  | **K2. Knowledge indexer** (`knowledge/indexer`) — maintainer build tool that produces the index data | `-Prebuild-index` build, `index-release.yml` workflow | git clones from GitHub, Maven Central, Apache JIRA, NVD and CIRCL; writes indexer caches and the index. Custom collections via `GenericDocumentDomain` accept operator-selected GitHub repositories through `collection.sources` property. | **In** as the producer of the index; apache-camel collection inputs are trusted upstream Apache sources (§4.3, §4.4a). Custom collection inputs are operator-selected repositories (§4.10). |
 
 - **What Camel-Kit is not** *(documented — #149, `docs/commands.md` "/camel-ship")*: not a sandbox for the AI agent,
   not a permission system, not a secrets broker, not a daemon, not a release-attestation or signing system, and not a
@@ -232,8 +232,8 @@ trusted")*.
   Maven Central response, or by another local account — never when it requires the developer's own OS account.
 - **K (Knowledge server and index):** in-model if reachable from a tool argument, from a release-list, manifest or
   archive response, from the cache directory contents, or by another local account — never when it requires the
-  developer's own OS account. **K2 (indexer):** its inputs are upstream Apache sources at selected product refs plus camel-website main discovery; a finding needs
-  hostile upstream content (§4.7, out) unless the indexer breaks its own path or process boundary.
+  developer's own OS account. **K2 (indexer):** for the apache-camel collection, its inputs are upstream Apache sources at selected product refs plus camel-website main discovery; for custom collections via `GenericDocumentDomain`, inputs are operator-selected GitHub repositories. A finding needs
+  hostile upstream content (§4.7, out for apache-camel; §4.10 for custom collections) unless the indexer breaks its own path or process boundary.
 - **F, G, H:** out; route to the owning project or to the Apache Camel Security Model.
 
 ---

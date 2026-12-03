@@ -32,6 +32,7 @@ class IndexDiscoveryTest {
     private ObjectNode pinned;
     private String requestedPath;
     private String pin;
+    private String collectionId = "apache-camel";
     private int status = 200;
     private String next;
 
@@ -98,6 +99,16 @@ class IndexDiscoveryTest {
             }
 
             @Override
+            public String collectionId() {
+                return collectionId;
+            }
+
+            @Override
+            public boolean allowFallback() {
+                return false;
+            }
+
+            @Override
             public Optional<String> v2CacheDir() {
                 return writableCache;
             }
@@ -109,20 +120,29 @@ class IndexDiscoveryTest {
     }
 
     private ObjectNode release(int format, String version) throws Exception {
-        Path dir = Files.createDirectories(tmp.resolve(format == 1 ? version : "v2-" + version));
+        String namespace = "apache-camel".equals(collectionId) ? "" : collectionId + "-";
+        String qualifiedVersion = namespace + version;
+        Path dir = Files.createDirectories(tmp.resolve((format == 1 ? "" : "v2-") + qualifiedVersion));
+        Path source = Files.createTempDirectory(tmp, "index-source");
+        LuceneTestFixtures.createMinimalIndex(source, "v" + format + "-" + qualifiedVersion, collectionId);
         Path zip = dir.resolve("knowledge-index.zip");
-        try (var out = new ZipOutputStream(Files.newOutputStream(zip))) {
-            out.putNextEntry(new ZipEntry("knowledge-index/segments_1"));
-            out.write(version.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            out.closeEntry();
+        try (var out = new ZipOutputStream(Files.newOutputStream(zip));
+             var files = Files.list(source)) {
+            for (Path file : files.filter(p -> !p.getFileName().toString().equals("write.lock")).toList()) {
+                out.putNextEntry(new ZipEntry("knowledge-index/" + file.getFileName()));
+                Files.copy(file, out);
+                out.closeEntry();
+            }
         }
         String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(zip)));
         Files.writeString(dir.resolve("index.json"), mapper.createObjectNode().put("version", version)
-                .put("sha256", sha).put("asset", "knowledge-index.zip").put("formatVersion", format)
+                .put("collectionId", collectionId).put("sha256", sha).put("asset", "knowledge-index.zip")
+                .put("formatVersion", format)
                 .put("embeddingDimensions", 384).put("embeddingModel", "granite-embedding-small-english-r2-q8")
                 .toString());
-        ObjectNode result = mapper.createObjectNode().put("tag_name", "knowledge-index-v" + format + "-" + version)
-                .put("draft", false).put("prerelease", false);
+        ObjectNode result
+                = mapper.createObjectNode().put("tag_name", "knowledge-index-v" + format + "-" + qualifiedVersion)
+                        .put("draft", false).put("prerelease", false);
         result.putArray("assets").addObject().put("name", "index.json")
                 .put("browser_download_url", dir.resolve("index.json").toUri().toString());
         return result;
@@ -198,11 +218,38 @@ class IndexDiscoveryTest {
         Path second = downloader().resolve().dir();
         assertNotEquals(first, second);
         assertFalse(Files.exists(second.resolve("only-v1")));
-        assertEquals(version, Files.readString(second.resolve("segments_1")));
+        assertEquals("v1-" + version, LuceneTestFixtures.readMarker(first));
+        assertEquals("v2-" + version, LuceneTestFixtures.readMarker(second));
         pin = version;
         pinned = (ObjectNode) releases.get(2);
         assertEquals(second, downloader().resolve().dir());
         assertEquals("/releases/tags/knowledge-index-v2-" + version, requestedPath);
+    }
+
+    @Test
+    void customCollectionUsesItsOwnV2ReleaseAndOfflineCache() throws Exception {
+        String version = "2026.10.01-120000";
+        ObjectNode community = release(2, version);
+        collectionId = "vendor";
+        ObjectNode vendor = release(2, version);
+        releases.add(community).add(vendor);
+        releases.add(release(1, "2026.11.01-000000"));
+
+        Path selected = downloader().resolve().dir();
+        assertEquals(tmp.resolve("cache-collections/vendor/v2@" + version), selected);
+        assertEquals("v2-vendor-" + version, LuceneTestFixtures.readMarker(selected));
+        pin = version;
+        pinned = vendor;
+        assertEquals(selected, downloader().resolve().dir());
+        assertEquals("/releases/tags/knowledge-index-v2-vendor-" + version, requestedPath);
+
+        var offline = downloader();
+        offline.offline = true;
+        requestedPath = null;
+        assertEquals(selected, offline.resolve().dir());
+        collectionId = "other-vendor";
+        assertThrows(IndexDownloader.OfflineIndexMissingException.class, offline::resolve);
+        assertNull(requestedPath);
     }
 
     @Test
@@ -227,6 +274,16 @@ class IndexDiscoveryTest {
         Path installed = downloader(Optional.empty()).resolve().dir();
         assertEquals(tmp.resolve("cache-legacy-v2"), installed.getParent());
         assertFalse(Files.exists(tmp.resolve("cache-legacy")));
+    }
+
+    @Test
+    void writableCacheCannotOverlapAnOlderCollectionCache() {
+        collectionId = "vendor";
+        Path oldCollection = tmp.resolve("cache-legacy-collections/vendor");
+        var resolver = downloader(Optional.of(oldCollection.toString()));
+        assertThrows(IOException.class, resolver::resolve);
+        assertFalse(Files.exists(oldCollection));
+        assertNull(requestedPath);
     }
 
     @Test

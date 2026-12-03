@@ -204,6 +204,11 @@ class LuceneFallbackBoundaryTest {
             }
 
             @Override
+            public java.util.Optional<String> v2CacheDir() {
+                return java.util.Optional.empty();
+            }
+
+            @Override
             public String collectionId() {
                 return "apache-camel";
             }

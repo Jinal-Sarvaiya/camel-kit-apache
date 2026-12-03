@@ -1090,6 +1090,11 @@ class IndexDownloaderTest {
             }
 
             @Override
+            public Optional<String> v2CacheDir() {
+                return Optional.empty();
+            }
+
+            @Override
             public String collectionId() {
                 return "apache-camel";
             }

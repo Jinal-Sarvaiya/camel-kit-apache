@@ -173,7 +173,7 @@ Example sources:
 
 The `camel_docs_index_info` MCP tool returns the parsed sources array showing what was indexed.
 
-Package the generated `knowledge-index/` as a GitHub Release asset tagged `knowledge-index-v1-my-vendor-YYYY.MM.DD-HHMMSS`.
+Package the generated `knowledge-index/` as a GitHub Release asset tagged `knowledge-index-v2-my-vendor-YYYY.MM.DD-HHMMSS`.
 
 ### Selecting a Collection
 
@@ -192,20 +192,20 @@ knowledge.index.allow-fallback=false
 
 Collections are cached in isolated directories:
 ```
-~/.camel-kit/knowledge-index/
-  2024.11.29-120000/              # apache-camel version directories
+~/.camel-kit/knowledge-index-v2/
+  v2@2024.11.29-120000/              # apache-camel version directories
   current                          # points to active apache-camel version
   
-~/.camel-kit/knowledge-index-collections/
+~/.camel-kit/knowledge-index-v2-collections/
   my-vendor/
-    2024.11.29-130000/
+    v2@2024.11.29-130000/
     current
   another-vendor/
-    2024.11.30-140000/
+    v2@2024.11.30-140000/
     current
 ```
 
-**Cache isolation**: Custom collections use a sibling directory (`knowledge-index-collections/`) 
+**Cache isolation**: Custom collections use a sibling directory (`knowledge-index-v2-collections/`)
 completely outside the apache-camel pruning scope to prevent cache deletion during community updates.
 
 ### Inspecting Collection Provenance
@@ -239,8 +239,8 @@ When a required collection is not found:
 
 ```
 Collection mismatch: requested 'my-vendor' but index contains 'apache-camel' (version: 2024.11.29-120000).
-Index location: ~/.camel-kit/knowledge-index/2024.11.29-120000/
-Available collections may be cached at: ~/.camel-kit/knowledge-index-collections/my-vendor/
+Index location: ~/.camel-kit/knowledge-index-v2/v2@2024.11.29-120000/
+Available collections may be cached at: ~/.camel-kit/knowledge-index-v2-collections/my-vendor/
 
 To use the loaded collection, set knowledge.index.collection-id=apache-camel
 Or enable fallback with knowledge.index.allow-fallback=true (uses apache-camel as fallback)
@@ -248,7 +248,7 @@ Or enable fallback with knowledge.index.allow-fallback=true (uses apache-camel a
 
 Resolution steps:
 1. Verify the collection ID matches your configuration
-2. Check GitHub releases for `knowledge-index-v1-my-vendor-*` tags
+2. Check GitHub releases for `knowledge-index-v2-my-vendor-*` tags
 3. For local development, use `knowledge.index.path=/path/to/index`
 4. Inspect cache directory for available collections
 
@@ -296,7 +296,7 @@ To use a custom collection locally:
 - `collection_sources`: JSON array describing indexed repositories and branches
 
 Custom collections are **completely isolated**: separate indexes, separate cache directories 
-(`~/.camel-kit/knowledge-index-collections/{collection-id}/`), and separate release tag namespaces. 
+(`~/.camel-kit/knowledge-index-v2-collections/{collection-id}/`), and separate release tag namespaces.
 The `apache-camel` collection uses the configured cache directory root for backward compatibility. 
 Custom collections use a sibling directory to stay outside the community pruning scope.
 
@@ -313,7 +313,7 @@ On the first knowledge query, the MCP server resolves the index in this order:
    The manifest must match the selected tag’s timestamp, format, embedding model and dimensions.
    The archive is SHA-256 verified, unzipped and activated atomically in the cache directory:
    - `apache-camel`: `~/.camel-kit/knowledge-index-v2/` (can also read previously cached v1 index from `~/.camel-kit/knowledge-index/` if the update fails)
-   - Custom collections: `~/.camel-kit/knowledge-index-collections/{collection-id}/`
+   - Custom collections: `~/.camel-kit/knowledge-index-v2-collections/{collection-id}/`
    
    A failed update retains the previous working index; a pinned client may fall back only 
    to that exact cached version. The index is opened directly from the cache, without per-startup extraction.

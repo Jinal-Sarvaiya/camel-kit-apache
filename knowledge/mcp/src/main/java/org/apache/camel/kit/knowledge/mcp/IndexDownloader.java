@@ -52,6 +52,7 @@ import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.store.FSDirectory;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,8 +79,9 @@ public class IndexDownloader {
     private static final Duration MANIFEST_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration ASSET_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration LOCK_TIMEOUT = Duration.ofSeconds(5);
-    static final int FORMAT_VERSION = 1;
-    private static final String RELEASE_PREFIX_PATTERN = "knowledge-index-v" + FORMAT_VERSION + "-";
+    private static final String RELEASE_TIMESTAMP = "([0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9]{6})";
+    // @ cannot occur in a manifest version: the same timestamp may exist in both channels.
+    private static final String V2_CACHE_PREFIX = "v2@";
     /** Request headers re-sent on a validated redirect hop; the downloader sets no others. */
     private static final List<String> FORWARDED_REQUEST_HEADERS = List.of("Accept", "If-None-Match");
     private static final int MAX_RELEASE_PAGES = 10;
@@ -90,6 +92,9 @@ public class IndexDownloader {
     private static final Pattern STAGING_NAME = Pattern.compile(
             "(?:\\.index|current|etag)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.part"
                                                                 + "|index-[0-9]+\\.zip\\.part");
+
+    @ConfigProperty(name = "camel.kit.offline", defaultValue = "false")
+    boolean offline;
 
     private final IndexResolverConfig config;
     private final Duration lockTimeout;
@@ -103,12 +108,20 @@ public class IndexDownloader {
             .connectTimeout(CONNECT_TIMEOUT)
             .build();
 
+    static final class OfflineIndexMissingException extends IOException {
+        OfflineIndexMissingException() {
+            super("Offline Knowledge index missing. Run a query online or set KNOWLEDGE_INDEX_PATH.");
+        }
+    }
+
     /** A resolved index directory; temporary directories are deleted at shutdown. */
     public record ResolvedIndex(Path dir, boolean temporary) {
     }
 
-    record Manifest(String version, String sha256, String asset, String embeddingModel, String etag,
-            String collectionId, String collectionVersion) {
+    record Manifest(String version, String sha256, String asset, int format, String etag, String collectionVersion) {
+        String cacheKey() {
+            return format == 2 ? V2_CACHE_PREFIX + version : version;
+        }
     }
 
     /**
@@ -131,19 +144,6 @@ public class IndexDownloader {
         this.lockTimeout = lockTimeout;
         this.manifestTimeout = manifestTimeout;
         this.assetTimeout = assetTimeout;
-    }
-
-    /**
-     * Get the release tag prefix for the current collection. Format: knowledge-index-v2-{collectionId}- for custom
-     * collections or knowledge-index-v2- for the default apache-camel collection (backward compat)
-     */
-    private String getReleasePrefix() {
-        String collectionId = config.collectionId();
-        if ("apache-camel".equals(collectionId)) {
-            // Backward compatibility: apache-camel uses the old tag format without collection ID
-            return RELEASE_PREFIX_PATTERN;
-        }
-        return RELEASE_PREFIX_PATTERN + collectionId + "-";
     }
 
     /**
@@ -182,29 +182,26 @@ public class IndexDownloader {
             return new ResolvedIndex(path, false);
         }
 
-        // 2. Manifest + local cache
-        Path baseCacheDir = Path.of(config.cacheDir()).toAbsolutePath().normalize();
+        Path configuredLegacy = Path.of(config.cacheDir()).toAbsolutePath().normalize();
+        Path writableRoot = writableCacheRoot(config);
         String collectionId = validateAndNormalizeCollectionId(config.collectionId());
-
-        // Backward compatibility: apache-camel collection uses configured cache directory
-        // Custom collections use a sibling directory to avoid community pruning: {cacheDir}-collections/{collection-id}/
-        Path cacheDir;
-        if ("apache-camel".equals(collectionId)) {
-            cacheDir = baseCacheDir;
-        } else {
-            // Use sibling directory completely outside apache-camel pruning scope
-            Path collectionsRoot = baseCacheDir.resolveSibling(baseCacheDir.getFileName() + "-collections");
-            cacheDir = collectionsRoot.resolve(collectionId);
-        }
-        Files.createDirectories(cacheDir);
-
-        // Reject symlinked collection directories for security
-        if (!Files.isDirectory(cacheDir, LinkOption.NOFOLLOW_LINKS)) {
+        requireSeparateCaches(configuredLegacy, writableRoot);
+        Path legacyDir = collectionCache(configuredLegacy, collectionId);
+        Path cacheDir = collectionCache(writableRoot, collectionId);
+        if (Files.isSymbolicLink(cacheDir)) {
             throw new IOException("Collection cache directory is a symbolic link: " + cacheDir);
+        }
+        if (offline) {
+            Path cached = availableCache(cacheDir, legacyDir, writableRoot, configuredLegacy);
+            if (cached == null) {
+                throw new OfflineIndexMissingException();
+            }
+            return new ResolvedIndex(cached, false);
         }
         boolean locked = false;
         long deadline = System.nanoTime() + lockTimeout.toNanos();
         try {
+            Files.createDirectories(cacheDir);
             locked = CACHE_LOCK.tryLock();
             if (!locked && cachedDirectory(cacheDir) == null) {
                 locked = CACHE_LOCK.tryLock(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
@@ -226,33 +223,62 @@ public class IndexDownloader {
             // Verified incompatibility - do NOT fallback to cache, propagate error
             throw e;
         } catch (IOException e) {
-            // Network/unavailable manifest error - can fallback to cache
-            Path cachedDir = cachedDirectory(cacheDir);
+            Path cachedDir = availableCache(cacheDir, legacyDir, writableRoot, configuredLegacy);
             if (cachedDir != null) {
-                LOG.warn("Index update failed ({}); using cached version {}", e.toString(),
-                        cachedDir.getFileName());
+                LOG.warn("Index update failed ({}); using cached index {}", e.toString(), cachedDir);
                 return new ResolvedIndex(cachedDir, false);
             }
-
-            // With fallback enabled, try apache-camel collection if custom collection is unavailable
-            if (config.allowFallback() && !"apache-camel".equals(collectionId)) {
-                LOG.warn("Collection '{}' unavailable ({}); fallback enabled, trying apache-camel collection",
-                        collectionId, e.toString());
-                Path apacheCamelCacheDir = baseCacheDir; // apache-camel uses root
-                Path apacheCamelCached = cachedDirectory(apacheCamelCacheDir);
-                if (apacheCamelCached != null) {
-                    LOG.info("Using cached apache-camel collection as fallback");
-                    return new ResolvedIndex(apacheCamelCached, false);
-                }
-                LOG.warn("No cached apache-camel collection available for fallback");
-            }
-
             throw e;
         } finally {
             if (locked) {
                 CACHE_LOCK.unlock();
             }
         }
+    }
+
+    static Path writableCacheRoot(IndexResolverConfig config) {
+        Path legacy = Path.of(config.cacheDir()).toAbsolutePath().normalize();
+        return config.v2CacheDir().map(Path::of).orElseGet(() -> Path.of(legacy + "-v2")).toAbsolutePath().normalize();
+    }
+
+    private static Path collectionsRoot(Path root) {
+        return Path.of(root + "-collections");
+    }
+
+    private static void requireSeparateCaches(Path legacyRoot, Path writableRoot) throws IOException {
+        for (Path old : List.of(legacyRoot, collectionsRoot(legacyRoot))) {
+            Path legacy = old.toFile().getCanonicalFile().toPath();
+            for (Path next : List.of(writableRoot, collectionsRoot(writableRoot))) {
+                Path writable = next.toFile().getCanonicalFile().toPath();
+                if (writable.startsWith(legacy) || legacy.startsWith(writable)) {
+                    throw new IOException("The Lucene 10 and legacy index caches must be separate directories");
+                }
+            }
+        }
+    }
+
+    static Path collectionCache(Path root, String id) throws IOException {
+        if ("apache-camel".equals(id)) {
+            return root;
+        }
+        Path parent = collectionsRoot(root);
+        Path directory = parent.resolve(id);
+        if (Files.isSymbolicLink(parent) || Files.isSymbolicLink(directory)) {
+            throw new IOException("Collection cache directory is a symbolic link: " + directory);
+        }
+        return directory;
+    }
+
+    private Path availableCache(Path cacheDir, Path legacyDir, Path writableRoot, Path legacyRoot) {
+        Path cached = cachedDirectory(cacheDir, legacyDir);
+        if (cached == null && config.allowFallback() && !cacheDir.equals(writableRoot)) {
+            cached = cachedDirectory(writableRoot, legacyRoot);
+        }
+        return cached;
+    }
+
+    boolean isOffline() {
+        return offline;
     }
 
     boolean isVersionPinned() {
@@ -293,14 +319,15 @@ public class IndexDownloader {
             ManifestLocation location = discoverManifest();
             manifestUri = location.uri();
             manifest = fetchManifest(manifestUri, cacheDir, haveCached ? cachedVersion : null);
-            if (location.version() != null
-                    && !location.version().equals(manifest == null ? cachedVersion : manifest.version())) {
-                String declaredVersion = manifest != null ? manifest.version() : cachedVersion;
+            String key = manifest == null ? cachedVersion : manifest.cacheKey();
+            String declaredVersion = logicalVersion(key);
+            if (location.version() != null && !location.version().equals(declaredVersion)) {
                 throw new IndexIncompatibilityException(
-                        String.format(Locale.ROOT,
-                                "Release version mismatch: requested '%s' but manifest declares '%s'. " +
-                                                   "The pinned release tag does not match the manifest's declared version.",
-                                location.version(), declaredVersion));
+                        "Release version mismatch: requested '" + location.version()
+                                                        + "' but manifest declares '" + declaredVersion + "'");
+            }
+            if (location.format() != 0 && location.format() != (key.startsWith(V2_CACHE_PREFIX) ? 2 : 1)) {
+                throw new IndexIncompatibilityException("Index manifest format does not match its release tag");
             }
             if (manifest == null) {
                 // 304 Not Modified — the cached version is current
@@ -336,7 +363,8 @@ public class IndexDownloader {
                     e);
         }
 
-        if (manifest.version().equals(cachedVersion) && haveCached) {
+        String key = manifest.cacheKey();
+        if (key.equals(cachedVersion)) {
             // Verify the cached version against the fresh manifest before reactivating
             // This catches cases where a pinned version was cached but the manifest changed
             // (e.g., corpus version mismatch, collection ID mismatch)
@@ -360,7 +388,7 @@ public class IndexDownloader {
             return new ResolvedIndex(cachedDir, false);
         }
 
-        Path versionDir = versionDirectory(cacheDir, manifest.version());
+        Path versionDir = versionDirectory(cacheDir, key);
         try {
             if (!Files.isDirectory(versionDir)) {
                 downloadAndUnpack(manifestUri, manifest, cacheDir, versionDir);
@@ -378,10 +406,10 @@ public class IndexDownloader {
                 }
             }
 
-            writeAtomically(marker, manifest.version());
+            writeAtomically(marker, key);
             saveValidator(cacheDir, manifestUri, manifest);
             // Pruning follows activation and the best-effort validator-save attempt.
-            prune(cacheDir, manifest.version(), cachedVersion);
+            prune(cacheDir, key, cachedVersion);
             LOG.info("Knowledge index version {} ready at {}", manifest.version(), versionDir);
             return new ResolvedIndex(versionDir, false);
         } catch (IndexIncompatibilityException e) {
@@ -402,9 +430,18 @@ public class IndexDownloader {
         }
     }
 
+    private Path cachedDirectory(Path cacheDir, Path legacyDir) {
+        Path active = cachedDirectory(cacheDir);
+        return active == null ? cachedDirectory(legacyDir) : active;
+    }
+
     private Path cachedDirectory(Path cacheDir) {
         try {
             if (config.version().isPresent()) {
+                Path currentFormat = versionDirectory(cacheDir, V2_CACHE_PREFIX + config.version().get());
+                if (Files.isDirectory(currentFormat, LinkOption.NOFOLLOW_LINKS)) {
+                    return currentFormat;
+                }
                 Path pinned = versionDirectory(cacheDir, config.version().get());
                 return Files.isDirectory(pinned, LinkOption.NOFOLLOW_LINKS) ? pinned : null;
             }
@@ -421,50 +458,54 @@ public class IndexDownloader {
         return null;
     }
 
-    private record ManifestLocation(URI uri, String version) {
+    private record ManifestLocation(URI uri, String version, int format) {
     }
 
     private ManifestLocation discoverManifest() throws IOException, InterruptedException {
         if (config.url().isPresent()) {
             URI manifestUri = URI.create(config.url().get());
             requireFetchableUri(manifestUri);
-            return new ManifestLocation(manifestUri, config.version().orElse(null));
+            return new ManifestLocation(manifestUri, config.version().orElse(null), 0);
         }
         URI endpoint = URI.create(config.releasesUrl());
         requireFetchableUri(endpoint);
+        String id = config.collectionId();
+        String qualifier = "apache-camel".equals(id) ? "" : id + "-";
         if (config.version().isPresent()) {
-            URI pinned = URI.create(endpoint.toString().replaceAll("/+$", "")
-                                    + "/tags/" + getReleasePrefix() + config.version().get());
-            return new ManifestLocation(
-                    releaseManifest(fetchReleasePage(pinned).document(), config.version().get())
-                            .orElseThrow(() -> new IOException(
-                                    "Pinned index release is unavailable: " + config.version().get())),
-                    config.version().get());
+            String version = config.version().get();
+            for (int format : List.of(2, 1)) {
+                String tag = "knowledge-index-v" + format + "-" + qualifier + version;
+                URI pinned = URI.create(endpoint.toString().replaceAll("/+$", "") + "/tags/" + tag);
+                ReleasePage page = fetchReleasePage(pinned, true);
+                if (page != null) {
+                    URI asset = releaseManifest(page.document(), tag)
+                            .orElseThrow(() -> new IOException("Pinned index release is unavailable: " + tag));
+                    return new ManifestLocation(asset, version, format);
+                }
+            }
+            throw new IOException("Pinned index release is unavailable: " + version);
         }
 
         URI page = URI.create(endpoint + (endpoint.getQuery() == null ? "?" : "&") + "per_page=100");
-        String newest = null;
-        URI selected = null;
+        Pattern releaseTag = Pattern.compile("knowledge-index-v([12])-" + Pattern.quote(qualifier) + RELEASE_TIMESTAMP);
+        ManifestLocation selected = null;
         for (int count = 0; page != null && count < MAX_RELEASE_PAGES; count++) {
-            ReleasePage result = fetchReleasePage(page);
+            ReleasePage result = fetchReleasePage(page, false);
             if (!result.document().isArray()) {
                 throw new IOException("Expected a GitHub release list");
             }
             for (JsonNode release : result.document()) {
                 String tag = release.path("tag_name").asText();
-                String releasePrefix = getReleasePrefix();
-                if (!tag.startsWith(releasePrefix)) {
+                var match = releaseTag.matcher(tag);
+                if (!match.matches()) {
                     continue;
                 }
-                String version = tag.substring(releasePrefix.length());
-                // UTC timestamp tags sort chronologically and cannot collide with product releases.
-                if (!version.matches("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9]{6}")) {
-                    continue;
-                }
-                Optional<URI> candidate = releaseManifest(release, version);
-                if (candidate.isPresent() && (newest == null || version.compareTo(newest) > 0)) {
-                    newest = version;
-                    selected = candidate.get();
+                int format = Integer.parseInt(match.group(1));
+                String version = match.group(2);
+                Optional<URI> asset = releaseManifest(release, tag);
+                if (asset.isPresent() && (selected == null || format > selected.format()
+                        || format == selected.format() && version.compareTo(selected.version()) > 0)) {
+                    selected = new ManifestLocation(asset.get(), version, format);
                 }
             }
             page = result.next();
@@ -480,12 +521,12 @@ public class IndexDownloader {
         if (selected == null) {
             throw new IOException("No published compatible index release found at " + endpoint);
         }
-        return new ManifestLocation(selected, newest);
+        return selected;
     }
 
-    private Optional<URI> releaseManifest(JsonNode release, String version) throws IOException {
+    private Optional<URI> releaseManifest(JsonNode release, String tag) throws IOException {
         if (release.path("draft").asBoolean() || release.path("prerelease").asBoolean()
-                || !(getReleasePrefix() + version).equals(release.path("tag_name").asText())) {
+                || !tag.equals(release.path("tag_name").asText())) {
             return Optional.empty();
         }
         for (JsonNode asset : release.path("assets")) {
@@ -505,11 +546,14 @@ public class IndexDownloader {
     private record ReleasePage(JsonNode document, URI next) {
     }
 
-    private ReleasePage fetchReleasePage(URI uri) throws IOException, InterruptedException {
+    private ReleasePage fetchReleasePage(URI uri, boolean allowNotFound) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(uri).timeout(manifestTimeout)
                 .header("Accept", "application/vnd.github+json").GET().build();
         HttpResponse<InputStream> response = send(request);
         try (InputStream in = response.body()) {
+            if (allowNotFound && response.statusCode() == 404) {
+                return null;
+            }
             if (response.statusCode() != 200) {
                 throw new IOException("Index discovery returned HTTP " + response.statusCode());
             }
@@ -563,8 +607,12 @@ public class IndexDownloader {
         return h.equals("localhost") || h.equals("::1") || h.equals("[::1]") || h.matches("127(\\.\\d{1,3}){3}");
     }
 
+    private static String logicalVersion(String key) {
+        return key.startsWith(V2_CACHE_PREFIX) ? key.substring(V2_CACHE_PREFIX.length()) : key;
+    }
+
     private static Path versionDirectory(Path cacheDir, String version) throws IOException {
-        validateVersion(version);
+        validateVersion(logicalVersion(version));
         Path dir = cacheDir.resolve(version);
         if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Index version path is not a real directory: " + dir);
@@ -611,14 +659,17 @@ public class IndexDownloader {
         // Legacy manifests omitted format/dimensions; the fixed model ID identifies their v1 contract.
         JsonNode format = root.get("formatVersion");
         JsonNode dimensions = root.get("embeddingDimensions");
-        if (format != null
-                && (!format.isIntegralNumber() || !format.canConvertToInt() || format.intValue() != FORMAT_VERSION)
-                || dimensions != null && (!dimensions.isIntegralNumber() || !dimensions.canConvertToInt()
-                        || dimensions.intValue() != OnnxEmbeddingProvider.DIMENSIONS)
+        int channel = format == null ? 1 : format.asInt(-1);
+        boolean validFormat = format == null || format.isIntegralNumber() && format.canConvertToInt()
+                && (channel == 1 || channel == 2);
+        boolean validDimensions = dimensions == null
+                ? channel == 1
+                : dimensions.isIntegralNumber() && dimensions.canConvertToInt()
+                        && dimensions.intValue() == OnnxEmbeddingProvider.DIMENSIONS;
+        if (!validFormat || !validDimensions
                 || !OnnxEmbeddingProvider.MODEL_ID.equals(root.path("embeddingModel").asText())) {
             throw new IndexIncompatibilityException("Index format or embedding model is incompatible with this server");
         }
-
         // Read collection metadata from manifest (backward compat: apache-camel if omitted)
         String manifestCollectionId = root.path("collectionId").asText(null);
         if (manifestCollectionId == null) {
@@ -638,10 +689,8 @@ public class IndexDownloader {
         // Read optional collectionVersion from manifest (for corpus version validation)
         String collectionVersion = root.path("collectionVersion").asText(null);
         return new Manifest(
-                version, sha256,
-                root.path("asset").asText("knowledge-index.zip"),
-                root.path("embeddingModel").asText(null), etag,
-                manifestCollectionId, collectionVersion);
+                version, sha256, root.path("asset").asText("knowledge-index.zip"), channel, etag,
+                collectionVersion);
     }
 
     private String readValidator(Path cacheDir, URI uri, String cachedVersion) {
@@ -669,7 +718,7 @@ public class IndexDownloader {
             } else {
                 String validator = mapper.createObjectNode()
                         .put("url", uri.toString())
-                        .put("version", manifest.version())
+                        .put("version", manifest.cacheKey())
                         .put("etag", manifest.etag()).toString();
                 writeAtomically(cacheDir.resolve("etag"), validator);
             }
@@ -731,7 +780,7 @@ public class IndexDownloader {
             String indexCollectionId = null;
             String indexCollectionVersion = null;
             if (td.scoreDocs.length > 0) {
-                Document metaDoc = searcher.doc(td.scoreDocs[0].doc);
+                Document metaDoc = searcher.storedFields().document(td.scoreDocs[0].doc);
                 indexCollectionId = metaDoc.get(KnowledgeFields.COLLECTION_ID);
                 indexCollectionVersion = metaDoc.get(KnowledgeFields.COLLECTION_VERSION);
             }

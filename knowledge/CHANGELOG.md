@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   indexed, cached, and tagged with collection-specific metadata (`collection_id`,  
   `collection_version`, `collection_sources`). Collections are completely isolated:  
   separate indexes, separate cache directories, and separate GitHub release tag namespaces  
-  (`knowledge-index-v1-{collection-id}-{version}`). The `apache-camel` collection uses  
+  (`knowledge-index-v2-{collection-id}-{version}`). The `apache-camel` collection uses
   the root cache directory and legacy tag format for backward compatibility.  
   Set `knowledge.index.collection-id={id}` to select a collection; build custom indexes  
   with Maven properties `-Dcollection.id`, `-Dcollection.version`, `-Dcollection.sources`.  

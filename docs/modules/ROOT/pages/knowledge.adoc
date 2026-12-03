@@ -188,13 +188,13 @@ the automated release workflow.
 Collections are cached in isolated directories to prevent cache deletion during updates:
 
 ----
-~/.camel-kit/knowledge-index/           # apache-camel collection
-  2024.11.29-120000/
+~/.camel-kit/knowledge-index-v2/           # apache-camel collection
+  v2@2024.11.29-120000/
   current
 
-~/.camel-kit/knowledge-index-collections/  # custom collections
+~/.camel-kit/knowledge-index-v2-collections/  # custom collections
   my-vendor/
-    2026.11.30-150000/
+    v2@2026.11.30-150000/
     current
 ----
 
@@ -222,14 +222,14 @@ When a required collection is unavailable:
 
 ----
 Collection mismatch: requested 'my-vendor' but index contains 'apache-camel'.
-Available collections may be cached at: ~/.camel-kit/knowledge-index-collections/my-vendor/
+Available collections may be cached at: ~/.camel-kit/knowledge-index-v2-collections/my-vendor/
 ----
 
 Resolution steps:
 
 1. Verify the collection ID matches your configuration
-2. Check GitHub releases for `knowledge-index-v1-my-vendor-*` tags:
-   `gh release list --repo apache/camel-kit | grep knowledge-index-v1-my-vendor`
+2. Check GitHub releases for `knowledge-index-v2-my-vendor-*` tags:
+   `gh release list --repo apache/camel-kit | grep knowledge-index-v2-my-vendor`
 3. For local development, use `knowledge.index.path=/path/to/index`
 4. With `allow-fallback=true`, the server uses apache-camel as fallback
 

@@ -113,8 +113,8 @@ class CollectionIsolationTest {
             // Check index metadata for collection A
             TopDocs metaHitsA = searcherA.search(
                     new TermQuery(new Term(KnowledgeFields.ID, KnowledgeFields.INDEX_META_ID)), 1);
-            assertEquals(1, metaHitsA.totalHits.value, "Collection A should have index metadata");
-            Document metaDocA = searcherA.doc(metaHitsA.scoreDocs[0].doc);
+            assertEquals(1, metaHitsA.totalHits.value(), "Collection A should have index metadata");
+            Document metaDocA = searcherA.storedFields().document(metaHitsA.scoreDocs[0].doc);
             assertEquals("foo-integration", metaDocA.get(KnowledgeFields.COLLECTION_ID));
             assertEquals("1.0.0", metaDocA.get(KnowledgeFields.COLLECTION_VERSION));
             assertTrue(metaDocA.get(KnowledgeFields.COLLECTION_SOURCES).contains("foo-repo"));
@@ -122,10 +122,10 @@ class CollectionIsolationTest {
             // Search for FooIntegration-specific phrase
             TopDocs fooHits = searcherA.search(
                     new TermQuery(new Term(KnowledgeFields.SOURCE, "foo-repo")), 10);
-            assertEquals(2, fooHits.totalHits.value);
+            assertEquals(2, fooHits.totalHits.value());
 
             // Verify source provenance in results
-            Document fooDoc = searcherA.doc(fooHits.scoreDocs[0].doc);
+            Document fooDoc = searcherA.storedFields().document(fooHits.scoreDocs[0].doc);
             assertEquals("foo-repo", fooDoc.get(KnowledgeFields.SOURCE));
             String content = fooDoc.get(KnowledgeFields.CONTENT);
             assertTrue(content.contains("FooIntegration uses connectors")
@@ -135,7 +135,7 @@ class CollectionIsolationTest {
             // Ensure BarPlatform content is NOT in collection A
             TopDocs barInAHits = searcherA.search(
                     new TermQuery(new Term(KnowledgeFields.SOURCE, "bar-repo")), 10);
-            assertEquals(0, barInAHits.totalHits.value,
+            assertEquals(0, barInAHits.totalHits.value(),
                     "Collection A must not contain BarPlatform content");
         }
 
@@ -146,8 +146,8 @@ class CollectionIsolationTest {
             // Check index metadata for collection B
             TopDocs metaHitsB = searcherB.search(
                     new TermQuery(new Term(KnowledgeFields.ID, KnowledgeFields.INDEX_META_ID)), 1);
-            assertEquals(1, metaHitsB.totalHits.value, "Collection B should have index metadata");
-            Document metaDocB = searcherB.doc(metaHitsB.scoreDocs[0].doc);
+            assertEquals(1, metaHitsB.totalHits.value(), "Collection B should have index metadata");
+            Document metaDocB = searcherB.storedFields().document(metaHitsB.scoreDocs[0].doc);
             assertEquals("bar-platform", metaDocB.get(KnowledgeFields.COLLECTION_ID));
             assertEquals("2.5.0", metaDocB.get(KnowledgeFields.COLLECTION_VERSION));
             assertTrue(metaDocB.get(KnowledgeFields.COLLECTION_SOURCES).contains("bar-repo"));
@@ -155,10 +155,10 @@ class CollectionIsolationTest {
             // Search for BarPlatform-specific phrase
             TopDocs barHits = searcherB.search(
                     new TermQuery(new Term(KnowledgeFields.SOURCE, "bar-repo")), 10);
-            assertEquals(2, barHits.totalHits.value);
+            assertEquals(2, barHits.totalHits.value());
 
             // Verify source provenance in results
-            Document barDoc = searcherB.doc(barHits.scoreDocs[0].doc);
+            Document barDoc = searcherB.storedFields().document(barHits.scoreDocs[0].doc);
             assertEquals("bar-repo", barDoc.get(KnowledgeFields.SOURCE));
             String content = barDoc.get(KnowledgeFields.CONTENT);
             assertTrue(content.contains("BarPlatform uses adapters")
@@ -168,7 +168,7 @@ class CollectionIsolationTest {
             // Ensure FooIntegration content is NOT in collection B
             TopDocs fooInBHits = searcherB.search(
                     new TermQuery(new Term(KnowledgeFields.SOURCE, "foo-repo")), 10);
-            assertEquals(0, fooInBHits.totalHits.value,
+            assertEquals(0, fooInBHits.totalHits.value(),
                     "Collection B must not contain FooIntegration content");
         }
     }
@@ -197,8 +197,8 @@ class CollectionIsolationTest {
             IndexSearcher searcherA = new IndexSearcher(readerA);
             TopDocs hits = searcherA.search(
                     new TermQuery(new Term(KnowledgeFields.DOMAIN, "foo_integration")), 10);
-            assertTrue(hits.totalHits.value > 0);
-            Document doc = searcherA.doc(hits.scoreDocs[0].doc);
+            assertTrue(hits.totalHits.value() > 0);
+            Document doc = searcherA.storedFields().document(hits.scoreDocs[0].doc);
             String content = doc.get(KnowledgeFields.CONTENT);
             assertTrue(content.contains("connectors"), "FooIntegration uses connectors");
             assertFalse(content.contains("adapters"), "Should not find BarPlatform's adapters");
@@ -209,8 +209,8 @@ class CollectionIsolationTest {
             IndexSearcher searcherB = new IndexSearcher(readerB);
             TopDocs hits = searcherB.search(
                     new TermQuery(new Term(KnowledgeFields.DOMAIN, "bar_platform")), 10);
-            assertTrue(hits.totalHits.value > 0);
-            Document doc = searcherB.doc(hits.scoreDocs[0].doc);
+            assertTrue(hits.totalHits.value() > 0);
+            Document doc = searcherB.storedFields().document(hits.scoreDocs[0].doc);
             String content = doc.get(KnowledgeFields.CONTENT);
             assertTrue(content.contains("adapters"), "BarPlatform uses adapters");
             assertFalse(content.contains("connectors"), "Should not find FooIntegration's connectors");

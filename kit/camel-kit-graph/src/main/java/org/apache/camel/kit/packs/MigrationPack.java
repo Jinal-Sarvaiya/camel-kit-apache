@@ -1,23 +1,18 @@
 package org.apache.camel.kit.packs;
 
+import java.util.List;
+import java.util.Optional;
+
 import org.apache.camel.kit.graph.ProjectGraph;
 import org.apache.camel.kit.graph.model.GraphTypeAdapter;
 import org.apache.camel.kit.graph.parser.MigrationParser;
 
-import java.util.List;
-import java.util.Optional;
-
 /**
- * Base interface for migration packs.
- * Each migration family (Mule, BizTalk, Camel upgrade, Fuse) is responsible for:
- * - Source detection
- * - Parser integrations
- * - Graph adapters
- * - Version-specific rules
- * - Migration guides
+ * Base interface for migration packs. Each migration family (Mule, BizTalk, Camel upgrade, Fuse) is responsible for: -
+ * Source detection - Parser integrations - Graph adapters - Version-specific rules - Migration guides
  *
- * This architecture implements Issue #200: "Convert Mule, BizTalk, Camel upgrade
- * and Fuse migrations into bundled packs"
+ * This architecture implements Issue #200: "Convert Mule, BizTalk, Camel upgrade and Fuse migrations into bundled
+ * packs"
  */
 public interface MigrationPack {
 
@@ -39,8 +34,8 @@ public interface MigrationPack {
     /**
      * Detect if this pack applies to the given project.
      *
-     * @param graph Project graph to analyze
-     * @return Detection confidence (0.0 = no evidence, 1.0 = definitive match)
+     * @param  graph Project graph to analyze
+     * @return       Detection confidence (0.0 = no evidence, 1.0 = definitive match)
      */
     double detectSource(ProjectGraph graph);
 
@@ -77,16 +72,16 @@ public interface MigrationPack {
     /**
      * Get version-specific detection rules.
      *
-     * @param graph Project graph
-     * @return Detected version, if determinable
+     * @param  graph Project graph
+     * @return       Detected version, if determinable
      */
     Optional<String> detectVersion(ProjectGraph graph);
 
     /**
      * Validate compatibility with other packs for mixed projects.
      *
-     * @param otherPack Another pack being considered
-     * @return true if these packs can coexist in the same migration
+     * @param  otherPack Another pack being considered
+     * @return           true if these packs can coexist in the same migration
      */
     default boolean isCompatibleWith(MigrationPack otherPack) {
         return false; // By default, only one migration scope per run

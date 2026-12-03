@@ -9,6 +9,7 @@ import java.nio.file.LinkOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import org.apache.camel.kit.graph.ProjectGraph;
 import org.apache.camel.kit.graph.parser.biztalk.*;
@@ -25,7 +26,7 @@ import org.apache.camel.kit.graph.parser.biztalk.*;
  * </ul>
  * </p>
  */
-public class BizTalkParser implements GraphParser {
+public class BizTalkParser implements MigrationParser {
 
     private static final int SNIFF_BYTES = 1024;
     private static final String BIZTALK_BINDING_MARKER = "schemas.microsoft.com/BizTalk";
@@ -36,6 +37,16 @@ public class BizTalkParser implements GraphParser {
     private final BizTalkBtmParser btmParser = new BizTalkBtmParser(warnings::add);
     private final BizTalkBtpParser btpParser = new BizTalkBtpParser(warnings::add);
     private final BizTalkBindingParser bindingParser = new BizTalkBindingParser(warnings::add);
+
+    @Override
+    public int apiVersion() {
+        return MigrationParser.API_VERSION;
+    }
+
+    @Override
+    public Set<String> inputExtensions() {
+        return Set.of("odx", "btm", "btp", "xml");
+    }
 
     @Override
     public void parse(Path projectRoot, ProjectGraph graph) {

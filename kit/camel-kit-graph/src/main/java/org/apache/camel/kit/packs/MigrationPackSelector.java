@@ -1,16 +1,16 @@
 package org.apache.camel.kit.packs;
 
-import org.apache.camel.kit.graph.ProjectGraph;
-
 import java.util.*;
+import java.util.Locale;
 import java.util.stream.Collectors;
+
+import org.apache.camel.kit.graph.ProjectGraph;
 
 /**
  * Handles scope selection when multiple migration packs detect the same project.
  *
- * Per Issue #200: "Only one migration and source scope per run."
- * When testing mixed projects (e.g., Mule/BizTalk directory or Fuse with Camel dependencies),
- * the system should request user choice when evidence is ambiguous.
+ * Per Issue #200: "Only one migration and source scope per run." When testing mixed projects (e.g., Mule/BizTalk
+ * directory or Fuse with Camel dependencies), the system should request user choice when evidence is ambiguous.
  *
  * Both guided and direct migration modes must be preserved.
  */
@@ -27,9 +27,9 @@ public class MigrationPackSelector {
     /**
      * Detect and select the appropriate migration pack for the given project.
      *
-     * @param graph Project graph to analyze
-     * @param userSpecifiedPack User-specified pack ID (from --source-platform), or null for auto-detect
-     * @return Selected migration pack, or empty if none applicable
+     * @param  graph             Project graph to analyze
+     * @param  userSpecifiedPack User-specified pack ID (from --source-platform), or null for auto-detect
+     * @return                   Selected migration pack, or empty if none applicable
      */
     public Optional<MigrationPack> selectPack(ProjectGraph graph, String userSpecifiedPack) {
         // Direct mode: user specified a pack explicitly
@@ -67,10 +67,10 @@ public class MigrationPackSelector {
             MigrationPack selected = candidates.get(0).getKey();
             System.err.println("WARN: Multiple migration sources detected:");
             for (Map.Entry<MigrationPack, Double> entry : candidates) {
-                System.err.println(String.format("  - %s (confidence: %.2f)",
+                System.err.println(String.format(Locale.ROOT, "  - %s (confidence: %.2f)",
                         entry.getKey().displayName(), entry.getValue()));
             }
-            System.err.println(String.format("Selected: %s", selected.displayName()));
+            System.err.println(String.format(Locale.ROOT, "Selected: %s", selected.displayName()));
             System.err.println("To explicitly choose, use --source-platform=" + selected.packId());
             return Optional.of(selected);
         }
@@ -82,8 +82,8 @@ public class MigrationPackSelector {
     /**
      * Detect all packs and their confidence scores.
      *
-     * @param graph Project graph
-     * @return Map of packs to confidence scores (0.0-1.0)
+     * @param  graph Project graph
+     * @return       Map of packs to confidence scores (0.0-1.0)
      */
     public Map<MigrationPack, Double> detectAll(ProjectGraph graph) {
         Map<MigrationPack, Double> scores = new LinkedHashMap<>();
@@ -97,8 +97,8 @@ public class MigrationPackSelector {
     /**
      * Check if the project contains evidence of multiple migration sources.
      *
-     * @param graph Project graph
-     * @return true if multiple packs have confidence > threshold
+     * @param  graph Project graph
+     * @return       true if multiple packs have confidence > threshold
      */
     public boolean isMixedProject(ProjectGraph graph) {
         long count = detectAll(graph).values().stream()
@@ -110,8 +110,8 @@ public class MigrationPackSelector {
     /**
      * Get user-friendly prompt for ambiguous projects.
      *
-     * @param graph Project graph
-     * @return List of detected packs with confidence scores
+     * @param  graph Project graph
+     * @return       List of detected packs with confidence scores
      */
     public List<PackDetectionResult> getDetectionResults(ProjectGraph graph) {
         return detectAll(graph).entrySet().stream()
@@ -121,8 +121,7 @@ public class MigrationPackSelector {
                         entry.getKey().packId(),
                         entry.getKey().displayName(),
                         entry.getValue(),
-                        entry.getKey().detectVersion(graph).orElse("unknown")
-                ))
+                        entry.getKey().detectVersion(graph).orElse("unknown")))
                 .collect(Collectors.toList());
     }
 
@@ -144,7 +143,7 @@ public class MigrationPackSelector {
 
         @Override
         public String toString() {
-            return String.format("%s (v%s, confidence: %.1f%%)",
+            return String.format(Locale.ROOT, "%s (v%s, confidence: %.1f%%)",
                     displayName, detectedVersion, confidence * 100);
         }
     }

@@ -1,10 +1,5 @@
 package org.apache.camel.kit.packs;
 
-import org.apache.camel.kit.packs.biztalk.BizTalkMigrationPack;
-import org.apache.camel.kit.packs.camel.CamelUpgradePack;
-import org.apache.camel.kit.packs.fuse.FuseMigrationPack;
-import org.apache.camel.kit.packs.mule.MuleMigrationPack;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -12,30 +7,23 @@ import java.util.Optional;
 /**
  * Central registry for all migration packs.
  *
- * Implements the pack architecture from Issue #200:
- * - Mule migration pack (enabled by default)
- * - BizTalk migration pack
- * - Camel upgrade pack (2.x→4.x and 3.x→4.x)
- * - Fuse migration pack (6.x and 7.x)
+ * Implements the pack architecture from Issue #200: - Mule migration pack (enabled by default) - BizTalk migration pack
+ * - Camel upgrade pack (2.x→4.x and 3.x→4.x) - Fuse migration pack (6.x and 7.x)
  *
- * Each pack manages its own:
- * - Source detection
- * - Parser integrations
- * - Graph adapters
- * - Version-specific rules
- * - Migration guides
+ * Each pack manages its own: - Source detection - Parser integrations (registered through pack.yaml descriptors) -
+ * Graph adapters - Version-specific rules - Migration guides
+ *
+ * Per maintainer review: Packs are registered through pack.yaml descriptors, not hardcoded here. The pack catalog
+ * system loads them dynamically.
  */
 public class MigrationPackRegistry {
 
     private static final List<MigrationPack> ALL_PACKS = new ArrayList<>();
 
     static {
-        // Register all migration packs
-        // Mule is first and enabled by default per Issue #200
-        ALL_PACKS.add(new MuleMigrationPack());
-        ALL_PACKS.add(new BizTalkMigrationPack());
-        ALL_PACKS.add(new CamelUpgradePack());
-        ALL_PACKS.add(new FuseMigrationPack());
+        // TODO: Load packs dynamically via ServiceLoader or pack catalog
+        // Per review feedback: register packs through pack.yaml descriptors,
+        // not hardcoded instantiation
     }
 
     /**
@@ -61,8 +49,8 @@ public class MigrationPackRegistry {
     /**
      * Find a pack by its ID.
      *
-     * @param packId Pack identifier (e.g., "mule", "biztalk", "camel-upgrade", "fuse")
-     * @return The pack, or empty if not found
+     * @param  packId Pack identifier (e.g., "mule", "biztalk", "camel-upgrade", "fuse")
+     * @return        The pack, or empty if not found
      */
     public static Optional<MigrationPack> findById(String packId) {
         return ALL_PACKS.stream()

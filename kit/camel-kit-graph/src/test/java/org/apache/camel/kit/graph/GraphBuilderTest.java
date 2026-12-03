@@ -239,8 +239,9 @@ class GraphBuilderTest {
 
     @Test
     void muleParserRegistrationWorksWhenMovedIntoPack() {
-        // Issue #200: Verify parser registration doesn't break when parser moves into pack
-        // Test with real Mule 3.x and 4.x fixtures to validate graph structure
+        // Issue #200: Verify Mule parser works when registered through pack.yaml descriptor
+        // GraphBuilder loads parsers from the installed pack catalog (mule-migration-pack/pack.yaml)
+        // Test validates graph structure with real Mule 3.x and 4.x fixtures
 
         // Test Mule 3.x fixture
         GraphBuildResult mule3Result = new GraphBuilder().buildWithDiagnostics(TEST_PROJECT.resolve("mule3"));

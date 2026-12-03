@@ -47,4 +47,62 @@ public final class RuntimeDetector {
         }
         return null;
     }
+
+    /**
+     * Detect if the project uses Red Hat Fuse (6.x or 7.x).
+     *
+     * @param  graph Project graph
+     * @return       true if Fuse BOM or Fuse-specific artifacts are present
+     */
+    public static boolean isFuseProject(ProjectGraph graph) {
+        // Check for Fuse BOM in managed dependencies
+        boolean hasFuseBom = graph.findByType(NodeType.MAVEN_ARTIFACT).stream()
+                .anyMatch(node -> {
+                    String groupId = node.properties().getOrDefault("groupId", "");
+                    String artifactId = node.properties().getOrDefault("artifactId", "");
+                    return ("org.jboss.redhat-fuse".equals(groupId) && "fuse-springboot-bom".equals(artifactId)) ||
+                            ("org.jboss.fuse".equals(groupId) && artifactId.contains("bom")) ||
+                            ("org.jboss.fuse.bom".equals(groupId));
+                });
+
+        if (hasFuseBom) {
+            return true;
+        }
+
+        // Check for Fuse-specific Camel version qualifiers (redhat-* but not rh-camel-3.x)
+        String camelVersion = findMavenProperty(graph, "camel.version");
+        if (camelVersion == null) {
+            camelVersion = findArtifactVersion(graph, "org.apache.camel", "camel-core");
+        }
+
+        return camelVersion != null &&
+                camelVersion.contains("redhat") &&
+                !camelVersion.contains("rh-camel-3"); // Exclude RH Camel 3.x (different product)
+    }
+
+    /**
+     * Detect the Fuse version from BOM or Camel version qualifier.
+     *
+     * @param  graph Project graph
+     * @return       Fuse version (e.g., "6.3", "7.11") or "unknown"
+     */
+    public static String detectFuseVersion(ProjectGraph graph) {
+        // Check for explicit Fuse BOM version
+        String fuseBomVersion = findArtifactVersion(graph, "org.jboss.redhat-fuse", "fuse-springboot-bom");
+        if (fuseBomVersion != null) {
+            return fuseBomVersion;
+        }
+
+        // Infer from Camel version: 2.x.redhat -> Fuse 6.x, 2.23+ -> Fuse 7.x
+        String camelVersion = findMavenProperty(graph, "camel.version");
+        if (camelVersion != null && camelVersion.contains("redhat")) {
+            if (camelVersion.startsWith("2.23") || camelVersion.startsWith("2.24")) {
+                return "7.x";
+            } else if (camelVersion.startsWith("2.")) {
+                return "6.x";
+            }
+        }
+
+        return "unknown";
+    }
 }

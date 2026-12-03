@@ -1,0 +1,19 @@
+id: mule
+schema: 1
+skillTrees: [camel-migrate]
+add:
+  provider/mule-xml-parser:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.parser.MigrationParser
+      implementation: org.apache.camel.kit.graph.parser.MuleXmlFlowParser
+  provider/mule-dataweave:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.parser.MigrationParser
+      implementation: org.apache.camel.kit.graph.parser.DataWeaveParser
+  provider/mule-adapter:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.model.GraphTypeAdapter
+      implementation: org.apache.camel.kit.graph.adapter.mule.MuleGraphAdapter

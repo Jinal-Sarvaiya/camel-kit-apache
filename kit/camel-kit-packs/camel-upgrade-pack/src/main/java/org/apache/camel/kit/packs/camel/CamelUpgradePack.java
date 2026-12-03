@@ -1,28 +1,22 @@
 package org.apache.camel.kit.packs.camel;
 
-import org.apache.camel.kit.graph.ProjectGraph;
-import org.apache.camel.kit.graph.RuntimeDetector;
-import org.apache.camel.kit.graph.model.GraphTypeAdapter;
-import org.apache.camel.kit.graph.parser.MigrationParser;
-import org.apache.camel.kit.graph.parser.XmlRouteParser;
-import org.apache.camel.kit.graph.parser.JavaGraphParser;
-import org.apache.camel.kit.graph.adapter.camel.CamelGraphAdapter;
-import org.apache.camel.kit.packs.MigrationPack;
-
 import java.util.List;
 import java.util.Optional;
+
+import org.apache.camel.kit.graph.ProjectGraph;
+import org.apache.camel.kit.graph.RuntimeDetector;
+import org.apache.camel.kit.graph.adapter.camel.CamelGraphAdapter;
+import org.apache.camel.kit.graph.model.GraphTypeAdapter;
+import org.apache.camel.kit.graph.model.NodeType;
+import org.apache.camel.kit.packs.MigrationPack;
 
 /**
  * Camel upgrade pack - handles Apache Camel 2.x and 3.x to Camel 4.x migrations.
  *
- * This pack is responsible for:
- * - Detecting Camel 2.x and 3.x projects
- * - Upgrading to Camel 4.x with YAML DSL
- * - Handling breaking API changes
- * - Component deprecations and replacements
+ * This pack is responsible for: - Detecting Camel 2.x and 3.x projects - Upgrading to Camel 4.x with YAML DSL -
+ * Handling breaking API changes - Component deprecations and replacements
  *
- * Separated from Fuse migration per Issue #200.
- * Note: Does NOT include JBoss Fuse - see FuseMigrationPack for that.
+ * Separated from Fuse migration per Issue #200. Note: Does NOT include JBoss Fuse - see FuseMigrationPack for that.
  */
 public class CamelUpgradePack implements MigrationPack {
 
@@ -64,7 +58,7 @@ public class CamelUpgradePack implements MigrationPack {
         }
 
         // Check for Camel routes
-        int routes = graph.findByType(CamelGraphAdapter.ROUTE).size();
+        int routes = graph.findByType(NodeType.CAMEL_ROUTE).size();
         if (routes > 0 && confidence == 0.0) {
             confidence = 0.5; // Might be Camel even without version info
         }
@@ -78,21 +72,14 @@ public class CamelUpgradePack implements MigrationPack {
     }
 
     @Override
-    public List<MigrationParser> getParsers() {
-        return List.of(
-                new XmlRouteParser(),
-                new JavaGraphParser()
-        );
-    }
-
-    @Override
     public List<String> getMigrationGuides() {
+        // Parsers registered via pack.yaml descriptor
+        // See camel-upgrade-pack/src/main/resources/META-INF/camel-kit/packs/camel-upgrade/pack.yaml
         return List.of(
                 "skills/camel-migrate/guides/camel-2x-to-4x.md",
                 "skills/camel-migrate/guides/camel-3x-to-4x.md",
                 "skills/camel-migrate/guides/camel-component-changes.md",
-                "skills/camel-migrate/guides/camel-yaml-dsl.md"
-        );
+                "skills/camel-migrate/guides/camel-yaml-dsl.md");
     }
 
     @Override

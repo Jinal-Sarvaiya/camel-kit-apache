@@ -1,24 +1,18 @@
 package org.apache.camel.kit.packs.biztalk;
 
+import java.util.List;
+import java.util.Optional;
+
 import org.apache.camel.kit.graph.ProjectGraph;
 import org.apache.camel.kit.graph.adapter.biztalk.BizTalkGraphAdapter;
 import org.apache.camel.kit.graph.model.GraphTypeAdapter;
-import org.apache.camel.kit.graph.parser.BizTalkParser;
-import org.apache.camel.kit.graph.parser.MigrationParser;
-import org.apache.camel.kit.graph.parser.biztalk.*;
 import org.apache.camel.kit.packs.MigrationPack;
-
-import java.util.List;
-import java.util.Optional;
 
 /**
  * BizTalk migration pack - handles Microsoft BizTalk Server to Apache Camel migration.
  *
- * This pack is responsible for:
- * - Detecting BizTalk projects (.odx, .btm, .btp files)
- * - Parsing BizTalk orchestrations, maps, pipelines, and bindings
- * - Providing BizTalk→Camel component mappings
- * - Version-specific migration rules
+ * This pack is responsible for: - Detecting BizTalk projects (.odx, .btm, .btp files) - Parsing BizTalk orchestrations,
+ * maps, pipelines, and bindings - Providing BizTalk→Camel component mappings - Version-specific migration rules
  *
  * Uses same public hooks as Mule migration per Issue #200.
  */
@@ -73,26 +67,16 @@ public class BizTalkMigrationPack implements MigrationPack {
     }
 
     @Override
-    public List<MigrationParser> getParsers() {
-        return List.of(
-                new BizTalkParser(),
-                new BizTalkOdxParser(),
-                new BizTalkBtmParser(),
-                new BizTalkBtpParser(),
-                new BizTalkBindingParser()
-        );
-    }
-
-    @Override
     public List<String> getMigrationGuides() {
+        // Parsers registered via pack.yaml descriptor
+        // See biztalk-migration-pack/src/main/resources/META-INF/camel-kit/packs/biztalk/pack.yaml
         return List.of(
                 "skills/camel-migrate/guides/biztalk-phase1.md",
                 "skills/camel-migrate/guides/biztalk-phase2.md",
                 "skills/camel-migrate/guides/biztalk-component-mapping.md",
                 "skills/camel-migrate/guides/biztalk-expression-mapping.md",
                 "skills/camel-migrate/guides/biztalk-map-conversion.md",
-                "skills/camel-migrate/guides/biztalk-pipeline-mapping.md"
-        );
+                "skills/camel-migrate/guides/biztalk-pipeline-mapping.md");
     }
 
     @Override

@@ -5,7 +5,6 @@ import java.util.Optional;
 
 import org.apache.camel.kit.graph.ProjectGraph;
 import org.apache.camel.kit.graph.model.GraphTypeAdapter;
-import org.apache.camel.kit.graph.parser.MigrationParser;
 
 /**
  * Base interface for migration packs. Each migration family (Mule, BizTalk, Camel upgrade, Fuse) is responsible for: -
@@ -47,14 +46,10 @@ public interface MigrationPack {
     GraphTypeAdapter getGraphAdapter();
 
     /**
-     * Get parsers for this migration pack.
-     *
-     * @return List of parsers that can read this pack's source formats
-     */
-    List<MigrationParser> getParsers();
-
-    /**
      * Get migration guides for this pack.
+     *
+     * Per review feedback: Parsers are registered through pack.yaml descriptors, not returned by getParsers(). See
+     * META-INF/camel-kit/packs/{pack-id}/pack.yaml
      *
      * @return List of guide resource paths
      */

@@ -3,6 +3,7 @@ package org.apache.camel.kit.packs;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.ServiceLoader;
 
 /**
  * Central registry for all migration packs.
@@ -21,9 +22,13 @@ public class MigrationPackRegistry {
     private static final List<MigrationPack> ALL_PACKS = new ArrayList<>();
 
     static {
-        // TODO: Load packs dynamically via ServiceLoader or pack catalog
-        // Per review feedback: register packs through pack.yaml descriptors,
-        // not hardcoded instantiation
+        // Load packs dynamically via ServiceLoader
+        // Pack implementations in separate modules (mule-migration-pack, biztalk-migration-pack, etc.)
+        // provide META-INF/services/org.apache.camel.kit.packs.MigrationPack
+        ServiceLoader.load(MigrationPack.class).forEach(ALL_PACKS::add);
+
+        // If no packs found via ServiceLoader, they may not be on the classpath yet
+        // This is expected during development/testing
     }
 
     /**

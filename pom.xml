@@ -21,6 +21,7 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <project.legal.outputDirectory>${project.build.outputDirectory}/META-INF</project.legal.outputDirectory>
         <bundle.license.path>META-INF/LICENSE</bundle.license.path>
         <bundle.notice.path>META-INF/NOTICE</bundle.notice.path>
         <jdk.version>21</jdk.version>
@@ -30,7 +31,7 @@
         <minimalJavaBuildVersion>${jdk.version}</minimalJavaBuildVersion>
         <impsort-maven-plugin.version>1.13.0</impsort-maven-plugin.version>
         <formatter-maven-plugin.version>2.29.0</formatter-maven-plugin.version>
-        <error-prone.version>2.36.0</error-prone.version>
+        <error-prone.version>2.53.0</error-prone.version>
         <forbiddenapis.version>3.11</forbiddenapis.version>
         <format.skip>false</format.skip>
         <maven.surefire.plugin.version>3.5.4</maven.surefire.plugin.version>
@@ -56,8 +57,8 @@
     </issueManagement>
     <distributionManagement>
         <snapshotRepository>
-            <id>central</id>
-            <url>https://central.sonatype.com/repository/maven-snapshots/</url>
+            <id>apache.snapshots.https</id>
+            <url>https://repository.apache.org/content/repositories/snapshots</url>
         </snapshotRepository>
     </distributionManagement>
     <repositories>
@@ -111,10 +112,10 @@
                 <executions>
                     <execution>
                         <id>project-license-and-notice</id>
-                        <phase>process-resources</phase>
+                        <phase>generate-resources</phase>
                         <goals><goal>copy-resources</goal></goals>
                         <configuration>
-                            <outputDirectory>${project.build.outputDirectory}/META-INF</outputDirectory>
+                            <outputDirectory>${project.legal.outputDirectory}</outputDirectory>
                             <resources>
                                 <resource>
                                     <directory>${maven.multiModuleProjectDirectory}</directory>
@@ -180,7 +181,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.13.0</version>
+                    <version>3.16.0</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
@@ -190,7 +191,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-javadoc-plugin</artifactId>
-                    <version>3.11.2</version>
+                    <version>3.12.0</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
@@ -340,8 +341,38 @@
         </profile>
         <profile>
             <id>release</id>
+            <properties>
+                <archive.resourcesDirectory>${project.build.directory}/maven-shared-archive-resources</archive.resourcesDirectory>
+                <project.legal.outputDirectory>${archive.resourcesDirectory}/META-INF</project.legal.outputDirectory>
+            </properties>
+            <distributionManagement>
+                <repository>
+                    <id>apache.releases.https</id>
+                    <url>https://repository.apache.org/service/local/staging/deploy/maven2</url>
+                </repository>
+            </distributionManagement>
             <build>
                 <plugins>
+                    <!-- Both archive plugins pick up Maven's shared archive resource directory. -->
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.8.0</version>
+                        <executions>
+                            <execution>
+                                <id>add-archive-resources</id>
+                                <phase>generate-resources</phase>
+                                <goals><goal>add-resource</goal></goals>
+                                <configuration>
+                                    <resources>
+                                        <resource>
+                                            <directory>${archive.resourcesDirectory}</directory>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
                     <!-- Attach source JARs -->
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
@@ -387,21 +418,6 @@
                                 </goals>
                             </execution>
                         </executions>
-                    </plugin>
-                    <!-- Central Publishing Maven Plugin -->
-                    <plugin>
-                        <groupId>org.sonatype.central</groupId>
-                        <artifactId>central-publishing-maven-plugin</artifactId>
-                        <version>0.9.0</version>
-                        <extensions>true</extensions>
-                        <configuration>
-                            <publishingServerId>central</publishingServerId>
-                            <autoPublish>false</autoPublish>
-                            <waitUntil>validated</waitUntil>
-                            <excludeArtifacts>
-                                <excludeArtifact>camel-kit-knowledge-index</excludeArtifact>
-                            </excludeArtifacts>
-                        </configuration>
                     </plugin>
                 </plugins>
             </build>

@@ -73,6 +73,16 @@ public interface MigrationPack {
     Optional<String> detectVersion(ProjectGraph graph);
 
     /**
+     * Detect the specific directory supplying evidence for this pack in a project.
+     *
+     * @param  graph Project graph
+     * @return       Path to directory containing this pack's evidence, if found
+     */
+    default Optional<java.nio.file.Path> detectSourcePath(ProjectGraph graph) {
+        return Optional.empty();
+    }
+
+    /**
      * Validate compatibility with other packs for mixed projects.
      *
      * @param  otherPack Another pack being considered

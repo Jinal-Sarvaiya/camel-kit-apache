@@ -16,6 +16,15 @@
     <name>Camel Kit :: Migration Packs</name>
     <description>Migration pack architecture for Mule, BizTalk, Camel upgrade, and Fuse</description>
 
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.11.4</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
     <modules>
         <module>mule-migration-pack</module>
         <module>biztalk-migration-pack</module>

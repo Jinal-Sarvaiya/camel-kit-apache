@@ -41,8 +41,6 @@ public class CamelUpgradePack implements MigrationPack {
     @Override
     public double detectSource(ProjectGraph graph) {
         // Check for Apache Camel dependencies (but NOT Fuse)
-        double confidence = 0.0;
-
         String camelVersion = RuntimeDetector.findArtifactVersion(graph, "org.apache.camel", "camel-core");
         if (camelVersion == null) {
             camelVersion = RuntimeDetector.findMavenProperty(graph, "camel.version");
@@ -52,18 +50,20 @@ public class CamelUpgradePack implements MigrationPack {
             // Check it's NOT a Fuse/Red Hat version
             if (!camelVersion.contains("redhat") && !camelVersion.contains("fuse")) {
                 if (camelVersion.startsWith("2.") || camelVersion.startsWith("3.")) {
-                    confidence = 1.0;
+                    return 1.0;
                 }
             }
+            // Known version (e.g. Camel 4.x or Fuse) rules out legacy 2.x/3.x upgrade
+            return 0.0;
         }
 
-        // Check for Camel routes
+        // Only fallback to route-count check when version evidence is genuinely missing
         int routes = graph.findByType(NodeType.CAMEL_ROUTE).size();
-        if (routes > 0 && confidence == 0.0) {
-            confidence = 0.5; // Might be Camel even without version info
+        if (routes > 0) {
+            return 0.5; // Might be Camel without version info
         }
 
-        return confidence;
+        return 0.0;
     }
 
     @Override
@@ -105,5 +105,11 @@ public class CamelUpgradePack implements MigrationPack {
         }
 
         return Optional.empty();
+    }
+
+    @Override
+    public Optional<java.nio.file.Path> detectSourcePath(ProjectGraph graph) {
+        return org.apache.camel.kit.packs.MigrationPackSelector.findEvidenceDirectory(
+                graph, NodeType.CAMEL_ROUTE);
     }
 }

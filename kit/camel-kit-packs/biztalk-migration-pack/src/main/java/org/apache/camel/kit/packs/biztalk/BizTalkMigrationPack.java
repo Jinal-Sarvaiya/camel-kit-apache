@@ -91,4 +91,13 @@ public class BizTalkMigrationPack implements MigrationPack {
         // or project properties - simplified for now
         return Optional.empty();
     }
+
+    @Override
+    public Optional<java.nio.file.Path> detectSourcePath(ProjectGraph graph) {
+        return org.apache.camel.kit.packs.MigrationPackSelector.findEvidenceDirectory(
+                graph,
+                BizTalkGraphAdapter.ORCHESTRATION,
+                BizTalkGraphAdapter.MAP,
+                BizTalkGraphAdapter.PIPELINE);
+    }
 }

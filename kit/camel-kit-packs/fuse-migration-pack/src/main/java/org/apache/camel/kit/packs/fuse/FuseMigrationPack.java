@@ -74,4 +74,10 @@ public class FuseMigrationPack implements MigrationPack {
         String version = RuntimeDetector.detectFuseVersion(graph);
         return version.equals("unknown") ? Optional.empty() : Optional.of(version);
     }
+
+    @Override
+    public Optional<java.nio.file.Path> detectSourcePath(ProjectGraph graph) {
+        return org.apache.camel.kit.packs.MigrationPackSelector.findEvidenceDirectory(
+                graph, org.apache.camel.kit.graph.model.NodeType.CAMEL_ROUTE);
+    }
 }

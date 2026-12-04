@@ -58,8 +58,13 @@ public class MigrationPackRegistry {
      * @return        The pack, or empty if not found
      */
     public static Optional<MigrationPack> findById(String packId) {
+        if (packId == null) {
+            return Optional.empty();
+        }
+        String normalized = MigrationPackSelector.normalizePackId(packId);
         return ALL_PACKS.stream()
-                .filter(pack -> pack.packId().equals(packId))
+                .filter(pack -> pack.packId().equalsIgnoreCase(normalized)
+                        || pack.packId().equalsIgnoreCase(packId))
                 .findFirst();
     }
 

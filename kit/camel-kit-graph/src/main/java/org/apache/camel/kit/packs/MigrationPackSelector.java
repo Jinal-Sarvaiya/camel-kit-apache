@@ -31,11 +31,34 @@ public class MigrationPackSelector {
      * @param  userSpecifiedPack User-specified pack ID (from --source-platform), or null for auto-detect
      * @return                   Selected migration pack, or empty if none applicable
      */
+    public static String normalizePackId(String name) {
+        if (name == null) {
+            return null;
+        }
+        String lower = name.toLowerCase(Locale.ROOT).trim();
+        return switch (lower) {
+            case "mulesoft", "mule" -> "mule";
+            case "camel", "camel-upgrade" -> "camel-upgrade";
+            case "fuse", "redhat-fuse", "jboss-fuse" -> "fuse";
+            case "biztalk" -> "biztalk";
+            default -> lower;
+        };
+    }
+
+    /**
+     * Detect and select the appropriate migration pack for the given project.
+     *
+     * @param  graph             Project graph to analyze
+     * @param  userSpecifiedPack User-specified pack ID (from --source-platform), or null for auto-detect
+     * @return                   Selected migration pack, or empty if none applicable or ambiguous
+     */
     public Optional<MigrationPack> selectPack(ProjectGraph graph, String userSpecifiedPack) {
         // Direct mode: user specified a pack explicitly
         if (userSpecifiedPack != null && !userSpecifiedPack.equals("auto")) {
+            String normalized = normalizePackId(userSpecifiedPack);
             return availablePacks.stream()
-                    .filter(pack -> pack.packId().equals(userSpecifiedPack))
+                    .filter(pack -> pack.packId().equalsIgnoreCase(normalized)
+                            || pack.packId().equalsIgnoreCase(userSpecifiedPack))
                     .findFirst();
         }
 
@@ -62,17 +85,14 @@ public class MigrationPackSelector {
         double secondScore = candidates.get(1).getValue();
 
         if (Math.abs(topScore - secondScore) <= AMBIGUOUS_THRESHOLD) {
-            // Ambiguous - would need to prompt user
-            // For now, return the highest scoring pack but mark as ambiguous
-            MigrationPack selected = candidates.get(0).getKey();
+            // Ambiguous - wait for user's explicit source choice
             System.err.println("WARN: Multiple migration sources detected:");
             for (Map.Entry<MigrationPack, Double> entry : candidates) {
                 System.err.println(String.format(Locale.ROOT, "  - %s (confidence: %.2f)",
                         entry.getKey().displayName(), entry.getValue()));
             }
-            System.err.println(String.format(Locale.ROOT, "Selected: %s", selected.displayName()));
-            System.err.println("To explicitly choose, use --source-platform=" + selected.packId());
-            return Optional.of(selected);
+            System.err.println("Please explicitly choose a source platform using --source-platform=<packId>");
+            return Optional.empty();
         }
 
         // Clear winner
@@ -118,13 +138,78 @@ public class MigrationPackSelector {
         return detectAll(graph).entrySet().stream()
                 .filter(entry -> entry.getValue() >= CONFIDENCE_THRESHOLD)
                 .sorted(Map.Entry.<MigrationPack, Double>comparingByValue().reversed())
-                .map(entry -> new PackDetectionResult(
-                        entry.getKey().packId(),
-                        entry.getKey().displayName(),
-                        entry.getValue(),
-                        entry.getKey().detectVersion(graph).orElse("unknown"),
-                        sourcePath))
+                .map(entry -> {
+                    java.nio.file.Path packPath = entry.getKey().detectSourcePath(graph)
+                            .orElse(sourcePath);
+                    if (sourcePath != null && packPath != null && !packPath.startsWith(sourcePath)) {
+                        packPath = sourcePath.resolve(packPath).normalize();
+                    }
+                    return new PackDetectionResult(
+                            entry.getKey().packId(),
+                            entry.getKey().displayName(),
+                            entry.getValue(),
+                            entry.getKey().detectVersion(graph).orElse("unknown"),
+                            packPath);
+                })
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Helper to find the directory containing nodes of the given types in a project graph.
+     */
+    public static Optional<java.nio.file.Path> findEvidenceDirectory(
+            ProjectGraph graph, org.apache.camel.kit.graph.model.NodeType... nodeTypes) {
+        List<java.nio.file.Path> paths = new ArrayList<>();
+        for (var type : nodeTypes) {
+            for (var node : graph.findByType(type)) {
+                String file = node.properties().get("file");
+                if (file != null && !file.isBlank()) {
+                    java.nio.file.Path p = java.nio.file.Path.of(file).normalize();
+                    java.nio.file.Path dir = p.getParent();
+                    if (dir != null) {
+                        paths.add(dir);
+                    }
+                }
+            }
+        }
+        if (paths.isEmpty()) {
+            return Optional.empty();
+        }
+        java.nio.file.Path common = paths.get(0);
+        for (int i = 1; i < paths.size(); i++) {
+            common = commonPrefix(common, paths.get(i));
+            if (common == null) {
+                break;
+            }
+        }
+        if (common == null || common.toString().isEmpty()) {
+            java.nio.file.Path first = paths.get(0);
+            if (first.getNameCount() > 0) {
+                return Optional.of(first.getName(0));
+            }
+            return Optional.empty();
+        }
+        return Optional.of(common);
+    }
+
+    private static java.nio.file.Path commonPrefix(java.nio.file.Path p1, java.nio.file.Path p2) {
+        int count = Math.min(p1.getNameCount(), p2.getNameCount());
+        int match = 0;
+        for (int i = 0; i < count; i++) {
+            if (p1.getName(i).equals(p2.getName(i))) {
+                match++;
+            } else {
+                break;
+            }
+        }
+        if (match == 0) {
+            return null;
+        }
+        java.nio.file.Path result = p1.getName(0);
+        for (int i = 1; i < match; i++) {
+            result = result.resolve(p1.getName(i));
+        }
+        return result;
     }
 
     /**

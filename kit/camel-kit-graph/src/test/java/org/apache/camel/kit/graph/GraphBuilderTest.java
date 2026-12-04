@@ -12,6 +12,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.camel.kit.graph.model.*;
+import org.apache.camel.kit.graph.parser.BizTalkParser;
 import org.apache.camel.kit.graph.parser.GraphParser;
 import org.apache.camel.kit.graph.parser.MuleXmlFlowParser;
 
@@ -38,7 +39,9 @@ class GraphBuilderTest {
 
     @Test
     void buildWithDiagnosticsReportsParserScans() {
-        GraphBuildResult result = new GraphBuilder().buildWithDiagnostics(TEST_PROJECT);
+        GraphBuildResult result = new GraphBuilder(
+                Map.of("mule-xml", new MuleXmlFlowParser(), "biztalk", new BizTalkParser()))
+                .buildWithDiagnostics(TEST_PROJECT);
 
         assertFalse(result.graph().findByType(NodeType.CLASS).isEmpty());
         ParserDiagnostic pomDiagnostic = findDiagnostic(result, "PomParser");

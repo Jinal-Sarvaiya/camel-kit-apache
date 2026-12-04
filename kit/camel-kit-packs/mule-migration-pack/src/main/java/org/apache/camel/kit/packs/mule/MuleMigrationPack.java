@@ -113,4 +113,10 @@ public class MuleMigrationPack implements MigrationPack {
 
         return Optional.empty();
     }
+
+    @Override
+    public Optional<java.nio.file.Path> detectSourcePath(ProjectGraph graph) {
+        return org.apache.camel.kit.packs.MigrationPackSelector.findEvidenceDirectory(
+                graph, MuleGraphAdapter.FLOW);
+    }
 }

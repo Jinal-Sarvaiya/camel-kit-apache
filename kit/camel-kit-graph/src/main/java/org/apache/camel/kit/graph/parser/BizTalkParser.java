@@ -49,9 +49,15 @@ public class BizTalkParser implements MigrationParser {
     }
 
     @Override
-    public void parse(Path projectRoot, ProjectGraph graph) {
-        warnings.clear();
-        parseFiles(projectRoot, scannedFilePaths(projectRoot, GraphParser.projectFiles(projectRoot)), graph);
+    public boolean acceptsContent(Path file) {
+        String fileName = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (fileName.equals("pom.xml")) {
+            return false;
+        }
+        if (fileName.endsWith(".xml")) {
+            return isBizTalkBindingXml(file);
+        }
+        return true;
     }
 
     @Override
@@ -64,18 +70,6 @@ public class BizTalkParser implements MigrationParser {
     @Override
     public List<String> warnings() {
         return List.copyOf(warnings);
-    }
-
-    @Override
-    public List<String> scannedFiles(Path projectRoot) {
-        return GraphParser.relativeFileNames(projectRoot,
-                scannedFilePaths(projectRoot, GraphParser.projectFiles(projectRoot)));
-    }
-
-    @Override
-    public List<Path> scannedFilePaths(Path projectRoot, List<Path> projectFiles) {
-        return GraphParser.findFilePaths(projectRoot, projectFiles, this::isCandidateName).stream()
-                .filter(this::isBizTalkArtifact).toList();
     }
 
     private void parseArtifact(Path projectRoot, Path file, ProjectGraph graph) {

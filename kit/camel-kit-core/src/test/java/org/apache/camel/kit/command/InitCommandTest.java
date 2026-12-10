@@ -1105,6 +1105,85 @@ class InitCommandTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
+    void theLastDefaultProfileToSetTheModulePathDecidesMembership(@TempDir Path tempDir) throws Exception {
+        // Two default-active profiles set app.dir in turn. Maven applies them in declaration order, so the
+        // reactor it builds is the one the later profile names; reading them the other way round would send a
+        // genuine reactor member off to a standalone build of its own POM.
+        for (boolean selectedLast : List.of(true, false)) {
+            Path workspace = writeProfileOrderedModuleReactor(
+                    tempDir.resolve("ordered-" + selectedLast), selectedLast);
+            Path invocation = workspace.resolve("mvnw-invocation.txt");
+            writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"),
+                    false);
+
+            CapturingPrinter printer = new CapturingPrinter();
+            InitCommand command = initCommand(workspace, printer);
+            command.recordBaseline = true;
+            assertEquals(0, command.doCall(), printer.output());
+
+            assertEquals(List.of(selectedLast
+                    ? "test -B -q -pl reporting -am"
+                    : "-f reporting/pom.xml test -B -q"),
+                    Files.readAllLines(invocation),
+                    "the later profile names " + (selectedLast ? "the selected module" : "another module"));
+        }
+    }
+
+    /**
+     * The reactor of {@link #writeScopeInheritingReactor}, with its application module named through {@code ${app.dir}}
+     * and two default-active profiles setting that property — the second one naming the selected module, or some other
+     * directory.
+     */
+    private static Path writeProfileOrderedModuleReactor(Path reactor, boolean selectedLast) throws Exception {
+        writeScopeInheritingReactor(reactor, "<scope>test</scope>", "");
+        Path pom = reactor.resolve("pom.xml");
+        Files.writeString(pom, Files.readString(pom)
+                .replace("<module>reporting</module>", "<module>${app.dir}</module>")
+                .replace("</project>", """
+                        <profiles>
+                          <profile><id>first</id>
+                            <activation><activeByDefault>true</activeByDefault></activation>
+                            <properties><app.dir>FIRST_PLACEHOLDER</app.dir></properties></profile>
+                          <profile><id>second</id>
+                            <activation><activeByDefault>true</activeByDefault></activation>
+                            <properties><app.dir>SECOND_PLACEHOLDER</app.dir></properties></profile>
+                        </profiles></project>
+                        """
+                        .replace("FIRST_PLACEHOLDER", selectedLast ? "other-app" : "reporting")
+                        .replace("SECOND_PLACEHOLDER", selectedLast ? "reporting" : "other-app")));
+        return reactor;
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aModulePathTheProjectOverridesInMavenConfigDecidesMembership(@TempDir Path tempDir) throws Exception {
+        // The POM defaults app.dir to a directory that is not the selected module, and the project's own
+        // .mvn/maven.config overrides it. Maven reads that file on every wrapper invocation, so the reactor the
+        // wrapper builds does contain the module, and -pl also builds the unpublished sibling it depends on.
+        Path workspace = writeScopeInheritingReactor(tempDir.resolve("configured"), "<scope>test</scope>",
+                "<app.dir>other-app</app.dir>");
+        Path pom = workspace.resolve("pom.xml");
+        Files.writeString(pom,
+                Files.readString(pom).replace("<module>reporting</module>", "<module>${app.dir}</module>"));
+        Files.writeString(Files.createDirectories(workspace.resolve(".mvn")).resolve("maven.config"),
+                "-Dapp.dir=reporting\n");
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), false);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        assertEquals(List.of("test -B -q -pl reporting -am"), Files.readAllLines(invocation),
+                "the configured override names the selected module");
+        var results = baselineResults(workspace);
+        assertEquals("passed", results.get("status").asText(), results::toString);
+        assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"), results::toString);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void aKnownNonMemberKeepsItsOwnPomWhenAnotherModuleIsAProperty(@TempDir Path tempDir) throws Exception {
         // The outer POM names an unrelated module through a property, and lists one that is not checked out.
         // Resolving the property shows the selected application is in no reactor here, so it is built directly:

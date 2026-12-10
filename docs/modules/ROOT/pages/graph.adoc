@@ -50,6 +50,7 @@ For a migration scoped to a Maven module, the graph can resolve an imported BOM 
 It uses a sibling BOM when a reactor declares the selected module, directly or through another aggregator.
 That reactor can be an enclosing directory or a parent POM beside the module, such as a shared `build-parent`.
 Module paths can use properties the declaring POM defines or inherits, including declarations in profiles marked `activeByDefault`.
+When two such profiles set the same property, the later declaration wins, as it does in Maven's effective POM.
 An independent application can still inherit dependency management from its declared Maven parent.
 This static lookup uses the POM defaults. A Maven invocation with different active profiles can produce different dependency scopes.
 

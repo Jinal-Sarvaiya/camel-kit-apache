@@ -1555,6 +1555,9 @@ public class InitService {
 
     /** Let the wrapper resolve membership when a module declaration depends on Maven properties. */
     private static boolean mayBeReactorMember(Path wrapperDir, Path modulePath) {
+        // The build the wrapper runs may define properties for itself in .mvn/maven.config. Those are what the
+        // wrapper would resolve a module path with, so they decide membership here too.
+        Properties overrides = configuredProperties(wrapperDir);
         var pending = new ArrayDeque<Path>();
         var visited = new HashSet<Path>();
         pending.add(wrapperDir.resolve("pom.xml"));
@@ -1570,7 +1573,7 @@ public class InitService {
             if (directory.equals(modulePath)) {
                 return true;
             }
-            for (String module : aggregatedModules(pom)) {
+            for (String module : aggregatedModules(pom, overrides)) {
                 if (module != null && module.contains("${")) {
                     return true;
                 }
@@ -1590,25 +1593,27 @@ public class InitService {
      * naming some other module does not make every project look like a possible reactor member. One that is still
      * unresolved afterwards is returned as written, and only that case is left for Maven to settle.
      */
-    private static List<String> aggregatedModules(Path pom) {
+    private static List<String> aggregatedModules(Path pom, Properties overrides) {
         Model model = readPom(pom);
         if (model == null) {
             return List.of();
         }
         List<String> modules = new ArrayList<>(model.getModules());
         model.getProfiles().forEach(profile -> modules.addAll(profile.getModules()));
-        Properties properties = declaredProperties(pom);
+        Properties properties = declaredProperties(pom, overrides);
         return modules.stream()
                 .map(module -> module == null ? null : MavenProperties.interpolate(module, properties::getProperty))
                 .toList();
     }
 
     /**
-     * The properties the declaring POM resolves its own module paths with: its own, those of a profile marked
-     * {@code activeByDefault}, and the same from every local parent it declares, nearest declaration winning.
+     * The properties the declaring POM resolves its own module paths with: the overrides the build supplies on the
+     * command line, its own, those of a profile marked {@code activeByDefault}, and the same from every local parent it
+     * declares, nearest declaration winning.
      */
-    private static Properties declaredProperties(Path pom) {
+    private static Properties declaredProperties(Path pom, Properties overrides) {
         Properties properties = new Properties();
+        properties.putAll(overrides);
         Path file = pom;
         var visited = new HashSet<Path>();
         while (file != null && visited.size() < MAX_REACTOR_POMS && visited.add(file)) {
@@ -1616,13 +1621,50 @@ public class InitService {
             if (model == null) {
                 return properties;
             }
-            for (var profile : model.getProfiles()) {
+            // Reverse declaration order: when two default-active profiles set the same property, the last one
+            // is what Maven leaves in the effective POM, and this walk keeps the first value it is given.
+            for (var profile : model.getProfiles().reversed()) {
                 if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
                     profile.getProperties().forEach(properties::putIfAbsent);
                 }
             }
             model.getProperties().forEach(properties::putIfAbsent);
             file = declaredParentPom(file, model.getParent());
+        }
+        return properties;
+    }
+
+    /** A project's own Maven configuration is small; anything larger is not a hand-written argument list. */
+    private static final long MAX_MAVEN_CONFIG_BYTES = 64 * 1024;
+
+    /**
+     * The {@code -Dkey=value} definitions a project supplies to its own build in {@code .mvn/maven.config}. Maven reads
+     * that file for every invocation of the wrapper, so a module path the project overrides there is the one the
+     * wrapper would build — and the one membership has to be judged by. A file that is missing, oversized or unreadable
+     * simply contributes nothing.
+     */
+    private static Properties configuredProperties(Path wrapperDir) {
+        Properties properties = new Properties();
+        Path config = wrapperDir.resolve(".mvn/maven.config");
+        try {
+            if (!Files.isRegularFile(config) || Files.size(config) > MAX_MAVEN_CONFIG_BYTES) {
+                return properties;
+            }
+            for (String argument : Files.readString(config, StandardCharsets.UTF_8).split("\\s+")) {
+                String definition = argument.startsWith("-D")
+                        ? argument.substring(2)
+                        : argument.startsWith("--define=") ? argument.substring("--define=".length()) : null;
+                if (definition == null) {
+                    continue;
+                }
+                int equals = definition.indexOf('=');
+                // A bare -Dflag is defined as "true", the same value Maven gives it.
+                properties.setProperty(
+                        equals < 0 ? definition : definition.substring(0, equals),
+                        equals < 0 ? "true" : definition.substring(equals + 1));
+            }
+        } catch (Exception e) {
+            return new Properties();
         }
         return properties;
     }

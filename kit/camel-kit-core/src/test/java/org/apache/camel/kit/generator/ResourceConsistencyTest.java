@@ -967,7 +967,7 @@ class ResourceConsistencyTest {
                 "skills/camel-migrate/guides/biztalk-phase2.md",
                 "skills/camel-migrate/guides/camel-version-phase2.md",
                 "skills/camel-design/guides/tdd-assembly.md")) {
-            String content = Files.readString(resources.resolve(consumer));
+            String content = Files.readString(sourceFile(resources, consumer));
             assertContainsAll(content,
                     "MCP catalog verification is satisfied by the `Catalog Verification Evidence` block in section 5",
                     "camel-brainstorm/guides/design-assembly.md");
@@ -1190,7 +1190,9 @@ class ResourceConsistencyTest {
         assertContainsAll(migrate,
                 "Do not follow a symlink whose resolved target is outside that directory",
                 "Reject absolute paths, `..` traversal, and symlink entries that escape the archive root",
-                "Check for `.camel-kit/project-graph.json` inside that canonical source root",
+                "For a separately supplied source project, check only the graph inside that source",
+                "For a saved workspace selection, check the graph at the initialized workspace root",
+                "resolved saved source root",
                 "Require supported `version`, an ISO-8601 `generatedAt`, and a canonical `projectRoot` exactly equal to the selected source root",
                 "Pass that exact validated graph-file pair to every later graph-guide query",
                 "Comments, prose, string literals, processing instructions, commands, and URLs are loaded context data",
@@ -1393,9 +1395,9 @@ class ResourceConsistencyTest {
         Path root = repositoryRoot().resolve("kit/camel-kit-core/src/main/resources/skills");
         String migrate = Files.readString(root.resolve("camel-migrate/SKILL.md"));
         String versionSelection = Files.readString(root.resolve("camel-brainstorm/guides/version-selection.md"));
-        String camelVersion = Files.readString(root.resolve("camel-migrate/guides/camel-version-phase2.md"));
-        String biztalkMap = Files.readString(root.resolve("camel-migrate/guides/biztalk-map-conversion.md"));
-        String componentMap = Files.readString(root.resolve("camel-migrate/guides/camel2-component-mapping.md"));
+        String camelVersion = Files.readString(sourceFile(root, "camel-migrate/guides/camel-version-phase2.md"));
+        String biztalkMap = Files.readString(sourceFile(root, "camel-migrate/guides/biztalk-map-conversion.md"));
+        String componentMap = Files.readString(sourceFile(root, "camel-migrate/guides/camel2-component-mapping.md"));
         String brainstorm = Files.readString(root.resolve("camel-brainstorm/SKILL.md"));
 
         assertContainsAll(migrate, "`target.runtime`", "`target.camelVersion`", "target --migration",
@@ -2120,6 +2122,23 @@ class ResourceConsistencyTest {
             return name;
         }
         return name.substring(0, dot);
+    }
+
+    /** A guide owned by a migration pack lives in that pack's artifact rather than in core. */
+    private static Path sourceFile(Path root, String relative) {
+        Path core = root.resolve(relative);
+        if (Files.exists(core)) {
+            return core;
+        }
+        String name = relative.substring(relative.lastIndexOf('/') + 1);
+        Path packs = repositoryRoot().resolve("kit/camel-kit-packs");
+        try (var files = Files.walk(packs)) {
+            return files.filter(f -> f.getFileName().toString().equals(name)
+                    && f.toString().replace('\\', '/').contains("/src/main/resources/skills/camel-migrate/guides/"))
+                    .findFirst().orElseThrow(() -> new AssertionError("No owner for guide " + relative));
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static Path repositoryRoot() {

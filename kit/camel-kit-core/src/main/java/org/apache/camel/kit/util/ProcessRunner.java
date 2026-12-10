@@ -81,7 +81,8 @@ public final class ProcessRunner {
         List<ProcessHandle> children;
         try {
             children = process.descendants().toList();
-        } catch (UnsupportedOperationException | SecurityException ignored) {
+        } catch (RuntimeException ignored) {
+            // Some environments deny JVM process-table access, so descendants cannot be listed.
             children = List.of();
         } finally {
             // Stop the shim first so it cannot advance to its next command when a child exits.

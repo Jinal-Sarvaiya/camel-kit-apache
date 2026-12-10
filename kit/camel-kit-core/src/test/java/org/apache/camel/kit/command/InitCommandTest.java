@@ -1,8 +1,13 @@
 package org.apache.camel.kit.command;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
 
 import org.apache.camel.kit.CamelKitMain;
 import org.apache.camel.kit.CommandRunner;
@@ -225,6 +230,1498 @@ class InitCommandTest {
         assertTrue(printer.output().contains("--replace-wrapper"), printer.output());
         assertFalse(printer.output().contains("Merge the Camel Kit version by hand"), printer.output());
         assertFalse(Files.exists(project.resolve(".camel-kit/conflicts/mvnw")));
+    }
+
+    @Test
+    void mixedMigrationSourcesRequireAnExplicitChoiceDuringInit(@TempDir Path tempDir) throws Exception {
+        Path project = Files.createDirectories(tempDir.resolve("mixed-project"));
+        Path mule = Files.createDirectories(project.resolve("apps/mule"));
+        Files.writeString(mule.resolve("flow.xml"),
+                "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='orders'/></mule>");
+        Path bizTalk = Files.createDirectories(project.resolve("apps/biztalk"));
+        Files.copy(Path.of("../camel-kit-graph/src/test/resources/testdata/biztalk/SimpleOrchestration.odx"),
+                bizTalk.resolve("orders.odx"));
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(project, printer);
+        command.sourcePlatform = "auto";
+
+        assertEquals(1, command.doCall(), printer.output());
+        assertTrue(printer.output().contains("Rerun init with one choice: --source-platform mule"),
+                printer.output());
+        assertTrue(printer.output().contains("--source-platform biztalk"), printer.output());
+        assertFalse(Files.exists(project.resolve(".camel-kit/project-graph.json")));
+        assertFalse(Files.exists(project.resolve("AGENTS.md")), "Ambiguous init must not partially initialize files");
+
+        InitCommand retry = initCommand(project, new CapturingPrinter());
+        retry.sourcePlatform = "biztalk";
+        assertEquals(0, retry.doCall(), "The suggested explicit retry must initialize the fresh workspace");
+        assertTrue(Files.isRegularFile(project.resolve(".camel-kit/project-graph.json")));
+        String oldConfig = Files.readString(project.resolve(".camel-kit/config.properties"));
+        assertTrue(oldConfig.contains("project.sourcePlatform=biztalk"), oldConfig);
+        assertTrue(oldConfig.contains("project.sourcePath=apps/biztalk"), oldConfig);
+        String oldGraph = Files.readString(project.resolve(".camel-kit/project-graph.json"));
+        Path muleFlow = Files.createDirectories(project.resolve("apps/mule")).resolve("flow.xml");
+        Files.writeString(muleFlow,
+                "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='orders'/></mule>");
+        InitCommand forcedAuto = initCommand(project, new CapturingPrinter());
+        forcedAuto.force = true;
+        forcedAuto.sourcePlatform = "auto";
+        assertEquals(1, forcedAuto.doCall());
+        assertEquals(oldConfig, Files.readString(project.resolve(".camel-kit/config.properties")));
+        assertEquals(oldGraph, Files.readString(project.resolve(".camel-kit/project-graph.json")));
+    }
+
+    @Test
+    void mixedMigrationPromptShowsMuleExportScopeRatherThanAggregatorRoot(@TempDir Path tempDir) throws Exception {
+        Path project = Files.createDirectories(tempDir.resolve("mixed-export"));
+        Files.writeString(project.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>workspace</artifactId><version>1</version><packaging>pom</packaging></project>
+                """);
+        Path apps = Files.createDirectories(project.resolve("export/apps"));
+        Files.writeString(apps.resolve("flows.xml"),
+                "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='apps'/></mule>");
+        Path jobs = Files.createDirectories(project.resolve("export/jobs"));
+        Files.writeString(jobs.resolve("flows.xml"),
+                "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='jobs'/></mule>");
+        Path bizTalk = Files.createDirectories(project.resolve("biztalk"));
+        Files.copy(Path.of("../camel-kit-graph/src/test/resources/testdata/biztalk/SimpleOrchestration.odx"),
+                bizTalk.resolve("orders.odx"));
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(project, printer);
+        command.sourcePlatform = "auto";
+
+        assertEquals(1, command.doCall(), printer.output());
+        assertTrue(printer.output().contains("--source-platform mule (" + project.resolve("export") + ")"),
+                printer.output());
+        assertFalse(printer.output().contains("--source-platform mule (" + project + ")"), printer.output());
+    }
+
+    @Test
+    void mixedMigrationDryRunRequiresTheSameExplicitChoiceBeforePreviewingWrites(@TempDir Path tempDir)
+            throws Exception {
+        Path project = Files.createDirectories(tempDir.resolve("mixed-dry-run"));
+        Path mule = Files.createDirectories(project.resolve("apps/mule"));
+        Files.writeString(mule.resolve("flow.xml"),
+                "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='orders'/></mule>");
+        Path bizTalk = Files.createDirectories(project.resolve("apps/biztalk"));
+        Files.copy(Path.of("../camel-kit-graph/src/test/resources/testdata/biztalk/SimpleOrchestration.odx"),
+                bizTalk.resolve("orders.odx"));
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(project, printer);
+        command.sourcePlatform = "auto";
+        command.dryRun = true;
+
+        assertEquals(1, command.doCall(), printer.output());
+        assertTrue(printer.output().contains("Rerun init with one choice"), printer.output());
+        assertFalse(Files.exists(project.resolve(".camel-kit")));
+        assertFalse(Files.exists(project.resolve("AGENTS.md")));
+    }
+
+    @Test
+    void selectedEmptyGraphReplacesTheInitialDiscoveryGraph(@TempDir Path tempDir) throws Exception {
+        Path project = Files.createDirectories(tempDir.resolve("dataweave-only"));
+        Files.writeString(project.resolve("transform-order.dwl"), "%dw 2.0\n%output application/json\n---\n{}\n");
+        InitCommand command = initCommand(project, new CapturingPrinter());
+        command.sourcePlatform = "biztalk";
+
+        assertEquals(0, command.doCall());
+        String config = Files.readString(project.resolve(".camel-kit/config.properties"));
+        assertTrue(config.contains("project.sourcePlatform=biztalk"));
+        String graph = Files.readString(project.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.contains("\"nodes"));
+        assertTrue(graph.contains("\"stats"));
+        assertTrue(graph.contains("\"nodes\" : 0") || graph.contains("\"nodes\": 0"), graph);
+        assertFalse(graph.contains("dataweave:transform-order.dwl"), graph);
+    }
+
+    @Test
+    void initSelectsCamelUpgradeAndFuseFromCatalogPackMembership(@TempDir Path tempDir) throws Exception {
+        record Fixture(String name, String family, String coordinates, boolean explicit) {
+        }
+        for (Fixture fixture : java.util.List.of(
+                new Fixture("camel2", "camel-upgrade", "<camel.version>2.25.4</camel.version>", false),
+                new Fixture("camel3", "camel-upgrade", "<camel.version>3.20.2</camel.version>", false),
+                new Fixture("fuse6", "fuse", "<version>6.3.0</version>", true),
+                new Fixture("fuse7", "fuse", "<version>7.11.1</version>", false))) {
+            Path project = Files.createDirectories(tempDir.resolve(fixture.name()));
+            String pom;
+            if (fixture.family().equals("fuse")) {
+                pom = String.format(Locale.ROOT, """
+                        <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>%s</artifactId>
+                        <version>1</version><dependencyManagement><dependencies><dependency>
+                        <groupId>org.jboss.redhat-fuse</groupId><artifactId>fuse-springboot-bom</artifactId>
+                        %s<type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>
+                        <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                        <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies></project>
+                        """, fixture.name(), fixture.coordinates());
+            } else {
+                pom = String.format(Locale.ROOT, """
+                        <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>%s</artifactId>
+                        <version>1</version><properties>%s</properties><dependencies><dependency>
+                        <groupId>org.apache.camel</groupId><artifactId>camel-core</artifactId>
+                        <version>${camel.version}</version></dependency></dependencies></project>
+                        """, fixture.name(), fixture.coordinates());
+            }
+            Files.writeString(project.resolve("pom.xml"), pom);
+            Path routes = Files.createDirectories(project.resolve("src/main/resources"));
+            Files.writeString(routes.resolve("routes.xml"), """
+                    <camelContext xmlns="http://camel.apache.org/schema/spring">
+                      <route id="%s-route"><from uri="direct:start"/></route>
+                    </camelContext>
+                    """.replace("%s", fixture.name()));
+
+            CapturingPrinter printer = new CapturingPrinter();
+            InitCommand command = initCommand(project, printer);
+            if (fixture.explicit()) {
+                command.sourcePlatform = fixture.family();
+            }
+            assertEquals(0, command.doCall(), fixture.name() + ": " + printer.output());
+            String config = Files.readString(project.resolve(".camel-kit/config.properties"));
+            assertTrue(config.contains("project.sourcePlatform=" + fixture.family()), config);
+            Properties savedConfig = new Properties();
+            try (var input = Files.newInputStream(project.resolve(".camel-kit/config.properties"))) {
+                savedConfig.load(input);
+            }
+            assertTrue(List.of("", ".").contains(savedConfig.getProperty("project.sourcePath")), config);
+            var graph
+                    = org.apache.camel.kit.graph.GraphSerializer.read(project.resolve(".camel-kit/project-graph.json"));
+            assertTrue(graph.hasNode("route:" + fixture.name() + "-route"));
+            assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                    .anyMatch(node -> "pom.xml".equals(node.properties().get("file"))),
+                    "The owning module POM must remain inside the selected scope");
+            if (fixture.family().equals("fuse")) {
+                assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                        .anyMatch(node -> "fuse-springboot-bom".equals(node.properties().get("artifactId"))
+                                && fixture.coordinates().contains(node.properties().get("version"))),
+                        "Fuse source-version evidence from the imported BOM must remain in the graph");
+            } else {
+                assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                        .anyMatch(node -> "camel.version".equals(node.properties().get("name"))
+                                && fixture.coordinates().contains(node.properties().get("value"))),
+                        "Camel source-version property must remain in the graph");
+            }
+        }
+    }
+
+    @Test
+    void managedCamelFourBomDoesNotSelectLegacyUpgradePack(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"),
+                """
+                        <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId><artifactId>modern</artifactId>
+                        <version>1</version><dependencyManagement><dependencies><dependency>
+                        <groupId>org.apache.camel.springboot</groupId><artifactId>camel-spring-boot-bom</artifactId>
+                        <version>4.12.0</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>
+                        <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                        <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies></project>
+                        """);
+        Path routes = Files.createDirectories(tempDir.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="modern-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(tempDir, printer);
+
+        assertEquals(0, command.doCall(), printer.output());
+        String config = Files.readString(tempDir.resolve(".camel-kit/config.properties"));
+        assertFalse(config.contains("project.sourcePlatform=camel-upgrade"), config);
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(tempDir.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.hasNode("route:modern-route"));
+        assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                .anyMatch(node -> "camel-spring-boot-bom".equals(node.properties().get("artifactId"))
+                        && "4.12.0".equals(node.properties().get("version"))));
+    }
+
+    @Test
+    void camelMainFourDependencyDoesNotSelectLegacyUpgradeDuringNormalInit(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>modern-camel-main</artifactId><version>1</version><dependencies>
+                <dependency><groupId>org.apache.camel</groupId><artifactId>camel-main</artifactId>
+                <version>4.12.0</version></dependency></dependencies></project>
+                """);
+        Path routes = Files.createDirectories(tempDir.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="modern-main-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        String config = Files.readString(tempDir.resolve(".camel-kit/config.properties"));
+        assertFalse(config.contains("project.sourcePlatform=camel-upgrade"), config);
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(tempDir.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.hasNode("route:modern-main-route"));
+        assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                .anyMatch(node -> "camel-main".equals(node.properties().get("artifactId"))
+                        && "4.12.0".equals(node.properties().get("version"))),
+                "Normal init must use the Camel Main dependency version discovered from the POM");
+    }
+
+    @Test
+    void initAndGraphGenerationAcceptExternallySuppliedJavaConfiguration(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>external-config</artifactId><version>1</version>
+                <properties><camel.version>3.20.0</camel.version></properties></project>
+                """);
+        Path javaSource = Files.createDirectories(tempDir.resolve("src/main/java/example"));
+        Files.writeString(javaSource.resolve("EndpointConfig.java"), """
+                package example;
+                import org.springframework.beans.factory.annotation.Value;
+                public class EndpointConfig {
+                    @Value("${external.endpoint}") private String endpoint;
+                }
+                """);
+        Path routes = Files.createDirectories(tempDir.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="external-config-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        StringWriter err = new StringWriter();
+        CommandRunner graphCommand = new CommandRunner(new org.apache.camel.kit.command.graph.GraphGenerateCommand());
+        graphCommand.setErr(new PrintWriter(err));
+        Path graphFile = tempDir.resolve(".camel-kit/project-graph.json");
+        assertEquals(0, graphCommand.execute("--project-dir", tempDir.toString(), "-o", graphFile.toString()),
+                err.toString());
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(graphFile);
+        assertTrue(graph.hasNode("route:external-config-route"));
+        assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                .anyMatch(node -> "external.endpoint".equals(node.properties().get("key"))));
+
+        // The same parser output can occur in a source tree without a POM. Keep graph generation working when
+        // configuration nodes have no file provenance and the source-path finder evaluates their metadata.
+        Path pomless = Files.createDirectories(tempDir.resolve("pomless"));
+        Path pomlessJava = Files.createDirectories(pomless.resolve("src/main/java/example"));
+        Files.writeString(pomlessJava.resolve("EndpointConfig.java"), """
+                package example;
+                import org.springframework.beans.factory.annotation.Value;
+                public class EndpointConfig {
+                    @Value("${external.endpoint}") private String endpoint;
+                }
+                """);
+        Path pomlessRoutes = Files.createDirectories(pomless.resolve("src/main/resources"));
+        Files.writeString(pomlessRoutes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="pomless-external-config-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+        StringWriter pomlessErr = new StringWriter();
+        CommandRunner pomlessGraphCommand = new CommandRunner(
+                new org.apache.camel.kit.command.graph.GraphGenerateCommand());
+        pomlessGraphCommand.setErr(new PrintWriter(pomlessErr));
+        Path pomlessGraphFile = pomless.resolve(".camel-kit/project-graph.json");
+        assertEquals(0, pomlessGraphCommand.execute("--project-dir", pomless.toString(), "-o",
+                pomlessGraphFile.toString()), pomlessErr.toString());
+        assertTrue(org.apache.camel.kit.graph.GraphSerializer.read(pomlessGraphFile)
+                .hasNode("route:pomless-external-config-route"));
+    }
+
+    @Test
+    void childCamelBomOverridesParentForSelectionAndStoredVersion(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <dependencyManagement><dependencies><dependency>
+                <groupId>org.apache.camel</groupId><artifactId>camel-bom</artifactId>
+                <version>4.12.0</version><type>pom</type><scope>import</scope>
+                </dependency></dependencies></dependencyManagement></project>
+                """);
+        Path app = Files.createDirectories(tempDir.resolve("app"));
+        Files.writeString(app.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                <relativePath>../pom.xml</relativePath></parent><artifactId>application</artifactId>
+                <dependencyManagement><dependencies><dependency>
+                <groupId>org.apache.camel</groupId><artifactId>camel-bom</artifactId>
+                <version>3.20.0</version><type>pom</type><scope>import</scope>
+                </dependency></dependencies></dependencyManagement>
+                <dependencies><dependency><groupId>org.apache.camel</groupId><artifactId>camel-main</artifactId>
+                </dependency></dependencies></project>
+                """);
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="child-bom-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        String config = Files.readString(tempDir.resolve(".camel-kit/config.properties"));
+        assertTrue(config.contains("project.sourcePlatform=camel-upgrade"), config);
+        assertTrue(config.contains("project.camelVersion=3.20.0"), config);
+    }
+
+    @Test
+    void inheritedCamelSpringBootBomIsEffectiveForStarterOnlyApplication(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <dependencyManagement><dependencies><dependency>
+                <groupId>org.apache.camel.springboot</groupId><artifactId>camel-spring-boot-bom</artifactId>
+                <version>4.22.1</version><type>pom</type><scope>import</scope>
+                </dependency></dependencies></dependencyManagement></project>
+                """);
+        Path app = Files.createDirectories(tempDir.resolve("app"));
+        Files.writeString(app.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                <relativePath>../pom.xml</relativePath></parent><artifactId>spring-app</artifactId>
+                <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies></project>
+                """);
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="inherited-spring-boot-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        String config = Files.readString(tempDir.resolve(".camel-kit/config.properties"));
+        assertFalse(config.contains("project.sourcePlatform=camel-upgrade"), config);
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(tempDir.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.hasNode("route:inherited-spring-boot-route"));
+    }
+
+    @Test
+    void selectedApplicationRetainsEffectiveParentCamelAndSpringBootBoms(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <dependencyManagement><dependencies>
+                  <dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-bom</artifactId><version>3.20.0</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                  <dependency><groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-dependencies</artifactId><version>2.7.6</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                </dependencies></dependencyManagement></project>
+                """);
+        Path app = Files.createDirectories(tempDir.resolve("app"));
+        Files.writeString(app.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent><artifactId>spring-app</artifactId>
+                  <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies>
+                </project>
+                """);
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="inherited-framework-boms-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        Properties config = new Properties();
+        try (var input = Files.newInputStream(tempDir.resolve(".camel-kit/config.properties"))) {
+            config.load(input);
+        }
+        assertEquals("app", config.getProperty("project.sourcePath"));
+        assertEquals("org.apache.camel.springboot:camel-spring-boot-bom:3.20.0",
+                config.getProperty("project.applicationBom"));
+        assertEquals("3.20.0", config.getProperty("project.platformBomVersion"));
+        assertEquals("2.7.6", config.getProperty("project.springBootVersion"));
+        assertPomProvenanceIsSeparatorIndependent(tempDir);
+    }
+
+    /**
+     * The ancestry lookup that reaches the inherited BOMs above rebuilds {@code app/pom.xml} from the selected source
+     * path and matches it against the provenance the POM parser recorded. A parser that rendered the name with the
+     * platform separator would stop the walk at the child on Windows and lose both inherited versions, so the discovery
+     * graph must name every POM the way the rest of the graph does.
+     */
+    private static void assertPomProvenanceIsSeparatorIndependent(Path project) throws Exception {
+        // The two inherited versions asserted above are themselves the behavioural check: the walk only reaches the
+        // root POM's BOMs when the name it rebuilds for the child matches the provenance the parser recorded. This
+        // pins the representation that makes those two sides agree.
+        var reactor = new org.apache.camel.kit.graph.ProjectGraph();
+        new org.apache.camel.kit.graph.parser.PomParser().parse(project, reactor);
+        var pomFiles = reactor.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                .map(node -> node.properties().get("file"))
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        assertTrue(pomFiles.contains("app/pom.xml"), pomFiles::toString);
+        assertTrue(reactor.hasNode("maven-parent:app/pom.xml:example:platform"),
+                () -> "The child's parent link must be keyed by the shared relative name: " + reactor.getNodes()
+                        .keySet());
+        for (var node : reactor.getNodes().values()) {
+            String file = node.properties().get("file");
+            assertFalse(file != null && file.contains("\\"),
+                    () -> "POM provenance must not use a platform separator: " + node);
+        }
+    }
+
+    @Test
+    void anInheritedManagedVersionSelectsTheSamePackAsWritingItOnTheDependency(@TempDir Path tempDir)
+            throws Exception {
+        // The parent manages the dependency directly and the child imports a Camel BOM at another version. Maven
+        // resolves the parent's, so the managed case must select whatever writing that version explicitly selects.
+        assertManagedAndExplicitAgree(tempDir.resolve("camel-four"), "4.22.1", "3.20.0", null);
+        assertManagedAndExplicitAgree(tempDir.resolve("camel-three"), "3.20.0", "4.22.1", "camel-upgrade");
+    }
+
+    /** Init a reactor twice — once with the version inherited, once written on the dependency — and compare. */
+    private static void assertManagedAndExplicitAgree(
+            Path project, String parentManagedVersion, String childBomVersion, String expectedPlatform)
+            throws Exception {
+        List<String> outcomes = new java.util.ArrayList<>();
+        for (boolean explicit : List.of(false, true)) {
+            Path reactor = project.resolve(explicit ? "explicit" : "managed");
+            Files.createDirectories(reactor);
+            Files.writeString(reactor.resolve("pom.xml"), """
+                    <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                      <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                      <dependencyManagement><dependencies><dependency>
+                        <groupId>org.apache.camel</groupId><artifactId>camel-core-engine</artifactId>
+                        <version>PARENT_PLACEHOLDER</version>
+                      </dependency></dependencies></dependencyManagement>
+                    </project>
+                    """.replace("PARENT_PLACEHOLDER", parentManagedVersion));
+            Path app = Files.createDirectories(reactor.resolve("app"));
+            Files.writeString(app.resolve("pom.xml"), """
+                    <project><modelVersion>4.0.0</modelVersion>
+                      <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                        <relativePath>../pom.xml</relativePath></parent><artifactId>application</artifactId>
+                      <dependencyManagement><dependencies><dependency>
+                        <groupId>org.apache.camel</groupId><artifactId>camel-bom</artifactId>
+                        <version>CHILD_PLACEHOLDER</version><type>pom</type><scope>import</scope>
+                      </dependency></dependencies></dependencyManagement>
+                      <dependencies><dependency><groupId>org.apache.camel</groupId>
+                        <artifactId>camel-core-engine</artifactId>VERSION_PLACEHOLDER</dependency></dependencies>
+                    </project>
+                    """.replace("CHILD_PLACEHOLDER", childBomVersion)
+                    .replace("VERSION_PLACEHOLDER", explicit ? "<version>" + parentManagedVersion + "</version>" : ""));
+            Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+            Files.writeString(routes.resolve("routes.xml"), """
+                    <camelContext xmlns="http://camel.apache.org/schema/spring">
+                      <route id="managed-core-route"><from uri="direct:start"/></route>
+                    </camelContext>
+                    """);
+
+            CapturingPrinter printer = new CapturingPrinter();
+            assertEquals(0, initCommand(reactor, printer).doCall(), printer.output());
+
+            Properties config = new Properties();
+            try (var input = Files.newInputStream(reactor.resolve(".camel-kit/config.properties"))) {
+                config.load(input);
+            }
+            assertEquals(expectedPlatform, config.getProperty("project.sourcePlatform"), reactor::toString);
+            outcomes.add(config.getProperty("project.sourcePlatform") + " / " + config.getProperty(
+                    "project.camelVersion"));
+        }
+        assertEquals(outcomes.get(0), outcomes.get(1),
+                "Inheriting the managed version must look the same to init as writing it on the dependency");
+    }
+
+    @Test
+    void aPropertyChainSpanningTheModuleAndItsAncestorsResolvesTheFrameworkVersion(@TempDir Path tempDir)
+            throws Exception {
+        // The reference spans three levels: the BOM names boot.framework, which names boot.release, which the
+        // application overrides. Neither the module's own properties nor the parent's can resolve this alone.
+        assertInheritedFrameworkVersion(tempDir.resolve("child-override"),
+                "<boot.release>2.7.6</boot.release>", "", "2.7.6");
+        // The same chain, overridden by an intermediate parent while the application declares nothing of its own.
+        assertInheritedFrameworkVersion(tempDir.resolve("intermediate-override"),
+                "", "<boot.release>2.7.6</boot.release>", "2.7.6");
+    }
+
+    @Test
+    void aFrameworkVersionBuiltFromAPropertyAndLiteralTextResolves(@TempDir Path tempDir) throws Exception {
+        // The reference is only part of the value, so interpolating the whole value is not enough.
+        assertInheritedFrameworkVersion(tempDir, "<boot.patch>6</boot.patch>", "", "2.7.6",
+                "<boot.framework>2.7.${boot.patch}</boot.framework>");
+    }
+
+    private static void assertInheritedFrameworkVersion(
+            Path project, String appProperties, String middleProperties, String expected)
+            throws Exception {
+        assertInheritedFrameworkVersion(project, appProperties, middleProperties, expected,
+                "<boot.framework>${boot.release}</boot.framework>\n                  "
+                                                                                            + "<boot.release>2.7.0</boot.release>");
+    }
+
+    /** A three-level reactor whose root defines the framework property chain that a lower level overrides. */
+    private static void assertInheritedFrameworkVersion(
+            Path project, String appProperties, String middleProperties, String expected, String rootProperties)
+            throws Exception {
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <properties>
+                  ROOT_PROPERTIES_PLACEHOLDER
+                </properties>
+                <dependencyManagement><dependencies>
+                  <dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-bom</artifactId><version>3.20.0</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                  <dependency><groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-dependencies</artifactId><version>${boot.framework}</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                </dependencies></dependencyManagement></project>
+                """.replace("ROOT_PROPERTIES_PLACEHOLDER", rootProperties));
+        Path middle = Files.createDirectories(project.resolve("services"));
+        Files.writeString(middle.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent><artifactId>services</artifactId>
+                  <packaging>pom</packaging>
+                  <properties>MIDDLE_PLACEHOLDER</properties>
+                </project>
+                """.replace("MIDDLE_PLACEHOLDER", middleProperties));
+        Path app = Files.createDirectories(middle.resolve("app"));
+        Files.writeString(app.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>services</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent><artifactId>spring-app</artifactId>
+                  <properties>APP_PLACEHOLDER</properties>
+                  <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies>
+                </project>
+                """.replace("APP_PLACEHOLDER", appProperties));
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="property-chain-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(project, printer).doCall(), printer.output());
+
+        Properties config = new Properties();
+        try (var input = Files.newInputStream(project.resolve(".camel-kit/config.properties"))) {
+            config.load(input);
+        }
+        assertEquals("services/app", config.getProperty("project.sourcePath"), project::toString);
+        assertEquals("3.20.0", config.getProperty("project.platformBomVersion"), project::toString);
+        assertEquals(expected, config.getProperty("project.springBootVersion"), project::toString);
+    }
+
+    @Test
+    void childPropertyOverridesTheVersionOfAnInheritedFrameworkBom(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <properties><boot.framework>2.7.0</boot.framework></properties>
+                <dependencyManagement><dependencies>
+                  <dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-bom</artifactId><version>3.20.0</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                  <dependency><groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-dependencies</artifactId><version>${boot.framework}</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                </dependencies></dependencyManagement></project>
+                """);
+        Path app = Files.createDirectories(tempDir.resolve("app"));
+        Files.writeString(app.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent><artifactId>spring-app</artifactId>
+                  <properties><boot.framework>2.7.6</boot.framework></properties>
+                  <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies>
+                </project>
+                """);
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="overridden-framework-property-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        Properties config = new Properties();
+        try (var input = Files.newInputStream(tempDir.resolve(".camel-kit/config.properties"))) {
+            config.load(input);
+        }
+        assertEquals("app", config.getProperty("project.sourcePath"));
+        assertEquals("3.20.0", config.getProperty("project.platformBomVersion"));
+        // Maven's effective POM for the child manages Spring Boot at the overridden property, not the parent's 2.7.0.
+        assertEquals("2.7.6", config.getProperty("project.springBootVersion"));
+    }
+
+    @Test
+    void initSelectsTheLegacyModuleWhenASiblingAlreadyRunsCamelFour(@TempDir Path tempDir) throws Exception {
+        writeStarterModule(tempDir.resolve("orders"), "orders", "3.20.0");
+        writeStarterModule(tempDir.resolve("billing"), "billing", "4.22.1");
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+
+        Properties config = new Properties();
+        try (var input = Files.newInputStream(tempDir.resolve(".camel-kit/config.properties"))) {
+            config.load(input);
+        }
+        assertEquals("camel-upgrade", config.getProperty("project.sourcePlatform"));
+        assertEquals("orders", config.getProperty("project.sourcePath"));
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(tempDir.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.hasNode("route:orders-route"));
+        assertFalse(graph.hasNode("route:billing-route"),
+                "Only the module being migrated belongs in the migration graph");
+        assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                .map(node -> node.properties())
+                .anyMatch(fields -> "camel-starter-version-evidence".equals(fields.get("kind"))
+                        && "3.20.0".equals(fields.get("version"))));
+        assertFalse(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                .map(node -> node.properties())
+                .anyMatch(fields -> "4.22.1".equals(fields.get("version"))),
+                "The sibling module's Camel 4 evidence must not reach the migration graph");
+    }
+
+    @Test
+    void initRequiresOneModuleWhenSeveralLegacyStarterApplicationsAreDetected(@TempDir Path tempDir) throws Exception {
+        writeStarterModule(tempDir.resolve("orders"), "orders", "3.20.0");
+        writeStarterModule(tempDir.resolve("billing"), "billing", "3.20.0");
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(1, initCommand(tempDir, printer).doCall(), printer.output());
+        assertTrue(printer.output().contains("Several camel-upgrade application modules"), printer.output());
+        assertFalse(Files.exists(tempDir.resolve(".camel-kit")),
+                "Ambiguous module selection must be resolved before init writes workspace files");
+    }
+
+    @Test
+    void aLegacyModuleStaysSelectableWhenASiblingDependsOnIt(@TempDir Path tempDir) throws Exception {
+        // "shipping" is scanned after "orders", so its dependency on orders is read once orders already has a
+        // project node. Only that node carries the POM path, and dropping it loses the module as a migration
+        // source. The group is written as an expression both ways a POM can name a sibling in the same reactor.
+        int reactorIndex = 0;
+        for (String siblingGroup : List.of("${company.group}", "${project.groupId}")) {
+            Path reactor = tempDir.resolve("reactor" + reactorIndex++);
+            writeStarterModule(reactor.resolve("orders"), "orders", "3.20.0");
+            writeStarterModule(reactor.resolve("shipping"), "shipping", "4.22.1", siblingGroup);
+
+            CapturingPrinter printer = new CapturingPrinter();
+            assertEquals(0, initCommand(reactor, printer).doCall(), printer.output());
+
+            Properties config = new Properties();
+            try (var input = Files.newInputStream(reactor.resolve(".camel-kit/config.properties"))) {
+                config.load(input);
+            }
+            assertEquals("camel-upgrade", config.getProperty("project.sourcePlatform"), siblingGroup);
+            assertEquals("orders", config.getProperty("project.sourcePath"), siblingGroup);
+
+            // The discovery the selection above reads must still know the module by its POM and its consumer.
+            var discovery = new org.apache.camel.kit.graph.ProjectGraph();
+            new org.apache.camel.kit.graph.parser.PomParser().parse(reactor, discovery);
+            var orders = discovery.getNode("maven:example:orders");
+            assertNotNull(orders, siblingGroup);
+            assertEquals("orders/pom.xml", orders.properties().get("file"), siblingGroup);
+            assertTrue(discovery.getEdges().stream()
+                    .anyMatch(edge -> edge.from().equals("maven:example:shipping")
+                            && edge.to().equals("maven:example:orders")),
+                    () -> siblingGroup + " must keep the edge from the consuming module");
+        }
+    }
+
+    @Test
+    void aTestScopedDependencyOnASiblingIsStillATestSignal(@TempDir Path tempDir) throws Exception {
+        // The sibling's artifact node describes the module, not how a consumer depends on it, so the only place
+        // the scope can live is the edge. Nothing else in this reactor looks like a test.
+        Path tested = writeAggregator(tempDir.resolve("test-scope"));
+        writeStarterModule(tested.resolve("orders"), "orders", "4.22.1");
+        writeStarterModule(tested.resolve("billing"), "billing", "4.22.1", "example", "test");
+
+        Properties config = configAfterInit(tested);
+        assertEquals("true", config.getProperty("project.hasTests"), "A test-scoped sibling is a baseline test");
+        assertTrue(Files.isRegularFile(tested.resolve(".camel-kit/baseline-test-results.json")));
+
+        // Control: the same reactor with the dependency at compile scope has no test signal at all.
+        Path control = writeAggregator(tempDir.resolve("compile-scope"));
+        writeStarterModule(control.resolve("orders"), "orders", "4.22.1");
+        writeStarterModule(control.resolve("billing"), "billing", "4.22.1", "example", "compile");
+
+        Properties controlConfig = configAfterInit(control);
+        assertEquals("false", controlConfig.getProperty("project.hasTests"));
+        assertFalse(Files.exists(control.resolve(".camel-kit/baseline-test-results.json")));
+    }
+
+    @Test
+    void aSiblingManagedAtTestScopeIsStillATestSignal(@TempDir Path tempDir) throws Exception {
+        // Maven takes the scope from the matching managed declaration when the dependency omits one, so the
+        // saved edge must say test rather than fall through to the compile default.
+        Path managed = writeAggregator(tempDir.resolve("managed-scope"));
+        writeStarterModule(managed.resolve("orders"), "orders", "4.22.1");
+        writeStarterModule(managed.resolve("billing"), "billing", "4.22.1", "example", null, "test");
+
+        Properties config = configAfterInit(managed);
+        assertEquals("true", config.getProperty("project.hasTests"), "A managed test scope is a baseline test");
+        assertTrue(Files.isRegularFile(managed.resolve(".camel-kit/baseline-test-results.json")));
+
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(managed.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.getEdges().stream()
+                .anyMatch(edge -> edge.from().equals("maven:example:billing")
+                        && edge.to().equals("maven:example:orders")
+                        && "test".equals(edge.properties().get("scope"))),
+                () -> "The saved edge must carry the managed scope: " + graph.getEdges());
+    }
+
+    @Test
+    void aNestedMigrationModuleKeepsItsInheritedScopeAndWritesTheBaseline(@TempDir Path tempDir) throws Exception {
+        // init selects the Camel 3 module, so the graph is scoped to it. Maven still resolves that module against
+        // the reactor parent, which is where its test scope is declared, and the baseline files belong to the
+        // workspace at the reactor root rather than to the module being scanned.
+        Path reactor = writeScopeInheritingReactor(tempDir.resolve("inherited"), "<scope>test</scope>", "");
+
+        Properties config = configAfterInit(reactor);
+        assertEquals("camel-upgrade", config.getProperty("project.sourcePlatform"));
+        assertEquals("reporting", config.getProperty("project.sourcePath"));
+        assertEquals("true", config.getProperty("project.hasTests"));
+        assertEquals("not_run", config.getProperty("project.baselineTestStatus"));
+
+        Path workspace = reactor.resolve(".camel-kit");
+        assertTrue(Files.isRegularFile(workspace.resolve("baseline-test-results.json")));
+        assertTrue(Files.isRegularFile(workspace.resolve("baseline-routes.txt")));
+        String inventory = Files.readString(workspace.resolve("baseline-tests.txt"));
+        assertTrue(inventory.contains("BillingTest"), () -> "Inventory must cover the selected module: " + inventory);
+        assertFalse(inventory.contains("OrdersTest"), () -> "A sibling's tests are not the baseline: " + inventory);
+
+        assertEquals("test", scopeOnPersistedSiblingEdge(reactor),
+                "The scoped graph must keep the scope the reactor parent declares");
+
+        // The parent can hold the scope in a property, and the module must read it the same way.
+        Path byProperty = writeScopeInheritingReactor(tempDir.resolve("by-property"),
+                "<scope>${sibling.scope}</scope>", "<sibling.scope>test</sibling.scope>");
+        configAfterInit(byProperty);
+        assertEquals("test", scopeOnPersistedSiblingEdge(byProperty),
+                "A parent-defined scope property must resolve for the selected module too");
+
+        // Control: the same reactor with the parent declaring compile records compile, not a revived test scope.
+        Path control = writeScopeInheritingReactor(tempDir.resolve("compile"), "<scope>compile</scope>", "");
+        configAfterInit(control);
+        assertEquals("compile", scopeOnPersistedSiblingEdge(control));
+    }
+
+    /** The scope on the saved edge from the selected module to its sibling "orders". */
+    private static String scopeOnPersistedSiblingEdge(Path reactor) throws Exception {
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(
+                reactor.resolve(".camel-kit/project-graph.json"));
+        return graph.getEdges().stream()
+                .filter(edge -> edge.to().equals("maven:example:orders"))
+                .map(edge -> edge.properties().get("scope"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("No sibling edge in " + graph.getEdges()));
+    }
+
+    @Test
+    void inventoriesNameFilesAsTheWorkspaceReadsThemBack(@TempDir Path tempDir) throws Exception {
+        // Validation resolves these entries against the workspace it runs in, not against the module the graph
+        // was scoped to, so every entry has to exist when looked up from there.
+        Path reactor = writeScopeInheritingReactor(tempDir.resolve("inventories"), "<scope>test</scope>", "");
+        Path contracts = Files.createDirectories(reactor.resolve("reporting/src/main/resources/contracts"));
+        Files.writeString(contracts.resolve("billing.xsd"),
+                "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>\n");
+
+        Properties config = configAfterInit(reactor);
+        assertEquals("reporting", config.getProperty("project.sourcePath"));
+
+        for (String inventory : List.of("baseline-routes.txt", "baseline-contracts.txt")) {
+            Path file = reactor.resolve(".camel-kit").resolve(inventory);
+            assertTrue(Files.isRegularFile(file), inventory);
+            List<String> entries = Files.readAllLines(file).stream().filter(line -> !line.isBlank()).toList();
+            assertFalse(entries.isEmpty(), inventory);
+            for (String entry : entries) {
+                assertTrue(entry.startsWith("reporting/"),
+                        () -> inventory + " must name the selected module: " + entry);
+                assertTrue(Files.isRegularFile(reactor.resolve(entry)),
+                        () -> inventory + " entry is not resolvable from the workspace: " + entry);
+            }
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void anOptedInBaselineUsesTheReactorWrapperForTheSelectedModule(@TempDir Path tempDir) throws Exception {
+        // The selected module has no wrapper of its own; the reactor that builds it does. Running that one with
+        // the module selected is what a developer would do by hand, and the only way to get a baseline at all.
+        Path reactor = writeScopeInheritingReactor(tempDir.resolve("wrapper"), "<scope>test</scope>", "");
+        Path invocation = reactor.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(reactor, invocation, reactor.resolve("reporting/target/surefire-reports"), false);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(reactor, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        assertTrue(Files.isRegularFile(invocation), "The reactor wrapper must be the one that runs");
+        String arguments = Files.readString(invocation);
+        assertTrue(arguments.contains("-pl reporting"), () -> "Must select the module: " + arguments);
+        assertTrue(arguments.contains("-am"), () -> "Must build what the module depends on: " + arguments);
+
+        // Validation re-runs the tests from the initialized workspace and builds [module:]class#method against it.
+        // A baseline that names the same test differently reads there as a test that disappeared.
+        var results = baselineResults(reactor);
+        assertEquals("passed", results.get("status").asText(), results::toString);
+        assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"),
+                () -> "The baseline must name tests as the workspace reads them back: " + results);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void baselineUsesTheReactorWhenTheModuleProfileIsActive(@TempDir Path tempDir) throws Exception {
+        for (boolean active : List.of(true, false)) {
+            Path workspace = writeApplicationBesideReactor(tempDir.resolve("profile-" + active));
+            Path pom = workspace.resolve("pom.xml");
+            Files.writeString(pom, Files.readString(pom).replace("</project>", """
+                    <profiles><profile><id>reporting-app</id>
+                      <activation><activeByDefault>%s</activeByDefault></activation>
+                      <modules><module>reporting</module></modules>
+                    </profile></profiles></project>
+                    """.formatted(active)));
+            Path invocation = workspace.resolve("mvnw-invocation.txt");
+            writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"),
+                    !active);
+
+            CapturingPrinter printer = new CapturingPrinter();
+            InitCommand command = initCommand(workspace, printer);
+            command.recordBaseline = true;
+            assertEquals(0, command.doCall(), printer.output());
+
+            List<String> commands = Files.readAllLines(invocation);
+            assertEquals(active ? 1 : 2, commands.size(), commands::toString);
+            assertTrue(commands.getFirst().contains("-pl reporting -am"), commands::toString);
+            if (!active) {
+                assertTrue(commands.getLast().contains("-f reporting/pom.xml"), commands::toString);
+            }
+            var results = baselineResults(workspace);
+            assertEquals("passed", results.path("status").asText(), results::toString);
+            assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"), results::toString);
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void anIndependentProjectBesideTheReactorIsBuiltFromItsOwnPom(@TempDir Path tempDir) throws Exception {
+        // -pl names a project in the reactor the wrapper builds. An application that merely sits beside those
+        // modules is not one, and Maven rejects the invocation before a single test runs.
+        Path workspace = writeApplicationBesideReactor(tempDir.resolve("standalone"));
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), true);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        String arguments = Files.readString(invocation);
+        assertFalse(arguments.contains("-pl"), () -> "The module is not in the reactor: " + arguments);
+        assertTrue(arguments.contains("-f reporting/pom.xml"),
+                () -> "An independent project is built from its own POM: " + arguments);
+
+        var results = baselineResults(workspace);
+        assertEquals("passed", results.get("status").asText(), results::toString);
+        assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"), results::toString);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aBaselineRunThatProducedNoReportsLeavesTheEvidenceUnavailable(@TempDir Path tempDir) throws Exception {
+        // Maven failing before Surefire says nothing about the project's own tests. Recording "failed" would claim
+        // a failing baseline that was never observed; validation has to be told to establish it itself.
+        Path reactor = writeScopeInheritingReactor(tempDir.resolve("refused"), "<scope>test</scope>", "");
+        Files.writeString(reactor.resolve("mvnw"), "#!/bin/sh\necho 'build error' >&2\nexit 1\n");
+        reactor.resolve("mvnw").toFile().setExecutable(true);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(reactor, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        var results = baselineResults(reactor);
+        assertEquals("not_run", results.get("status").asText(), results::toString);
+        assertEquals(0, results.get("testCount").asInt(), results::toString);
+
+        Properties config = new Properties();
+        try (var input = Files.newInputStream(reactor.resolve(".camel-kit/config.properties"))) {
+            config.load(input);
+        }
+        assertEquals("not_run", config.getProperty("project.baselineTestStatus"));
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode baselineResults(Path workspace) throws Exception {
+        return new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(workspace.resolve(".camel-kit/baseline-test-results.json").toFile());
+    }
+
+    /**
+     * A stand-in Maven wrapper that records its arguments and writes one Surefire report for the selected module. When
+     * rejectProjectSelection is set it refuses a {@code -pl} invocation the way Maven refuses a project that is not in
+     * the reactor: a non-zero exit, before any report exists.
+     */
+    private static void writeRecordingWrapper(
+            Path wrapperDir, Path invocation, Path reports, boolean rejectProjectSelection)
+            throws Exception {
+        Files.writeString(wrapperDir.resolve("mvnw"), """
+                #!/bin/sh
+                echo "$@" >> 'INVOCATION_PLACEHOLDER'
+                REJECT_PLACEHOLDER
+                mkdir -p 'REPORTS_PLACEHOLDER'
+                cat > 'REPORTS_PLACEHOLDER/TEST-example.BillingTest.xml' <<'XML'
+                <testsuite name="example.BillingTest" tests="1">
+                  <testcase classname="example.BillingTest" name="billingBaseline"/>
+                </testsuite>
+                XML
+                exit 0
+                """
+                .replace("INVOCATION_PLACEHOLDER", invocation.toString())
+                .replace("REPORTS_PLACEHOLDER", reports.toString())
+                .replace("REJECT_PLACEHOLDER", rejectProjectSelection
+                        ? "case \"$*\" in *-pl*) "
+                          + "echo '[ERROR] Could not find the selected project in the reactor: reporting -> [Help 1]' >&2; "
+                          + "exit 1 ;; esac"
+                        : ""));
+        wrapperDir.resolve("mvnw").toFile().setExecutable(true);
+    }
+
+    /**
+     * A workspace whose root reactor builds only "orders", with the Camel 3 "reporting" application beside it: the root
+     * wrapper builds it, but it is in no {@code <modules>} list and inherits nothing.
+     */
+    private static Path writeApplicationBesideReactor(Path workspace) throws Exception {
+        Files.createDirectories(workspace);
+        Files.writeString(workspace.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <modules><module>orders</module></modules>
+                <dependencyManagement><dependencies>
+                  <dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-bom</artifactId><version>4.22.1</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                </dependencies></dependencyManagement></project>
+                """);
+        writeInheritingModule(workspace.resolve("orders"), "orders", "4.22.1", false);
+        writeInheritingModule(workspace.resolve("reporting"), "reporting", "3.20.0", false, false, false);
+        return workspace;
+    }
+
+    @Test
+    void aSelectedModuleStillSeesTheBomItImportsFromASibling(@TempDir Path tempDir) throws Exception {
+        // The BOM is neither the module nor one of its ancestors, so a scan of the module alone cannot find it.
+        // Maven resolves the module against the whole reactor, and init and regeneration must agree with that.
+        // Aggregation alone is enough: a reactor builds a module it lists in <modules> whether or not that module
+        // inherits from it, so dropping the <parent> declaration must not cost the module its resolution context.
+        for (boolean inherits : List.of(true, false)) {
+            String shape = inherits ? "inheriting the reactor parent" : "aggregated without inheritance";
+            Path reactor = writeBomImportingReactor(tempDir.resolve("imported-" + inherits), inherits, "test");
+
+            Properties config = configAfterInit(reactor);
+            assertEquals("reporting", config.getProperty("project.sourcePath"), shape);
+            assertEquals("test", scopeOnPersistedSiblingEdge(reactor), "init must honour the sibling BOM: " + shape);
+            assertEquals("true", config.getProperty("project.hasTests"), shape);
+
+            // Regenerating the saved scope must not disagree with what init recorded.
+            regenerateSavedGraph(reactor);
+            assertEquals("test", scopeOnPersistedSiblingEdge(reactor),
+                    "graph generate must honour it too: " + shape);
+
+            // Control: the same reactor with the BOM declaring compile keeps compile through both commands.
+            Path control = writeBomImportingReactor(tempDir.resolve("compile-" + inherits), inherits, "compile");
+            configAfterInit(control);
+            assertEquals("compile", scopeOnPersistedSiblingEdge(control), shape);
+        }
+    }
+
+    @Test
+    void scopedGraphUsesBomFromDefaultProfileModules(@TempDir Path tempDir) throws Exception {
+        for (boolean activeByDefault : List.of(true, false)) {
+            Path reactor = writeBomImportingReactor(tempDir.resolve("profile-" + activeByDefault), false, "test");
+            // Make the dependency scope the only test evidence in reporting.
+            Files.delete(reactor.resolve("reporting/src/test/java/example/BillingTest.java"));
+            Path pom = reactor.resolve("pom.xml");
+            Files.writeString(pom, Files.readString(pom).replace("<module>bom</module>", "")
+                    .replace("</project>", """
+                            <profiles><profile><id>local-bom</id>
+                              <activation><activeByDefault>%s</activeByDefault></activation>
+                              <modules><module>bom</module></modules>
+                            </profile></profiles></project>
+                            """.formatted(activeByDefault)));
+
+            Properties config = configAfterInit(reactor);
+            assertEquals("reporting", config.getProperty("project.sourcePath"));
+            String expectedScope = activeByDefault ? "test" : "compile";
+            assertEquals(expectedScope, scopeOnPersistedSiblingEdge(reactor));
+            assertEquals(Boolean.toString(activeByDefault), config.getProperty("project.hasTests"));
+            regenerateSavedGraph(reactor);
+            assertEquals(expectedScope, scopeOnPersistedSiblingEdge(reactor));
+        }
+    }
+
+    private static void regenerateSavedGraph(Path reactor) throws Exception {
+        StringWriter err = new StringWriter();
+        CommandRunner regenerate = new CommandRunner(
+                new org.apache.camel.kit.command.graph.GraphGenerateCommand());
+        regenerate.setErr(new PrintWriter(err));
+        assertEquals(0, regenerate.execute("--project-dir", reactor.toString(),
+                "-o", reactor.resolve(".camel-kit/project-graph.json").toString()), err.toString());
+    }
+
+    /**
+     * A reactor whose "reporting" module takes the scope of its sibling dependency from the BOM module the reactor also
+     * builds, either inheriting the reactor parent or only being aggregated by it.
+     */
+    private static Path writeBomImportingReactor(Path reactor, boolean inherits, String bomScope) throws Exception {
+        writeScopeInheritingReactor(reactor, null, "", inherits);
+        Files.writeString(Files.createDirectories(reactor.resolve("bom")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent>
+                  <artifactId>scope-rules</artifactId><packaging>pom</packaging>
+                  <dependencyManagement><dependencies><dependency><groupId>example</groupId>
+                    <artifactId>orders</artifactId><version>1</version><scope>SCOPE_PLACEHOLDER</scope>
+                  </dependency></dependencies></dependencyManagement>
+                </project>
+                """.replace("SCOPE_PLACEHOLDER", bomScope));
+        return reactor;
+    }
+
+    /**
+     * A reactor whose Camel 3 "reporting" module depends on the sibling "orders" with no scope of its own, the scope
+     * being managed by the reactor parent, or — when managedScope is null — by a BOM the module imports instead.
+     */
+    private static Path writeScopeInheritingReactor(Path reactor, String managedScope, String parentProperties)
+            throws Exception {
+        return writeScopeInheritingReactor(reactor, managedScope, parentProperties, true);
+    }
+
+    /**
+     * As above; when moduleInheritsParent is false the selected module declares its own coordinates and no
+     * {@code <parent>}, so the reactor only aggregates it. Maven still builds it as part of the reactor.
+     */
+    private static Path writeScopeInheritingReactor(
+            Path reactor, String managedScope, String parentProperties, boolean moduleInheritsParent)
+            throws Exception {
+        Files.createDirectories(reactor);
+        Files.writeString(reactor.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <modules><module>bom</module><module>orders</module><module>reporting</module></modules>
+                <properties>PROPERTIES_PLACEHOLDER</properties>
+                <dependencyManagement><dependencies>
+                  <dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-bom</artifactId><version>4.22.1</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                  MANAGED_PLACEHOLDER
+                </dependencies></dependencyManagement></project>
+                """.replace("PROPERTIES_PLACEHOLDER", parentProperties)
+                .replace("MANAGED_PLACEHOLDER", managedScope == null
+                        ? ""
+                        : "<dependency><groupId>example</groupId><artifactId>orders</artifactId>"
+                          + "<version>1</version>" + managedScope + "</dependency>"));
+        writeInheritingModule(reactor.resolve("orders"), "orders", "4.22.1", false);
+        writeInheritingModule(reactor.resolve("reporting"), "reporting", "3.20.0", true, managedScope == null,
+                moduleInheritsParent);
+        return reactor;
+    }
+
+    private static void writeInheritingModule(Path module, String name, String starter, boolean dependsOnOrders)
+            throws Exception {
+        writeInheritingModule(module, name, starter, dependsOnOrders, false);
+    }
+
+    private static void writeInheritingModule(
+            Path module, String name, String starter, boolean dependsOnOrders, boolean importsBom)
+            throws Exception {
+        writeInheritingModule(module, name, starter, dependsOnOrders, importsBom, true);
+    }
+
+    /**
+     * A module inheriting the reactor parent, with one route, one test class, and optionally the sibling. When
+     * importsBom is set the module takes its dependency management from the reactor's own BOM module instead.
+     */
+    private static void writeInheritingModule(
+            Path module, String name, String starter, boolean dependsOnOrders, boolean importsBom,
+            boolean inheritsParent)
+            throws Exception {
+        Files.createDirectories(module);
+        Files.writeString(module.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  COORDINATES_PLACEHOLDER
+                  IMPORT_PLACEHOLDER
+                  <dependencies>SIBLING_PLACEHOLDER<dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-starter</artifactId>
+                    <version>STARTER_PLACEHOLDER</version></dependency></dependencies>
+                </project>
+                """.replace("COORDINATES_PLACEHOLDER", inheritsParent
+                ? "<parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>"
+                  + "<relativePath>../pom.xml</relativePath></parent>"
+                  + "<artifactId>" + name + "</artifactId>"
+                : "<groupId>example</groupId><artifactId>" + name + "</artifactId><version>1</version>")
+                .replace("IMPORT_PLACEHOLDER", importsBom
+                        ? "<dependencyManagement><dependencies><dependency><groupId>example</groupId>"
+                          + "<artifactId>scope-rules</artifactId><version>1</version>"
+                          + "<type>pom</type><scope>import</scope>"
+                          + "</dependency></dependencies></dependencyManagement>"
+                        : "")
+                .replace("STARTER_PLACEHOLDER", starter)
+                .replace("SIBLING_PLACEHOLDER", dependsOnOrders
+                        ? "<dependency><groupId>example</groupId><artifactId>orders</artifactId></dependency>"
+                        : ""));
+        Path routes = Files.createDirectories(module.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="NAME_PLACEHOLDER-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """.replace("NAME_PLACEHOLDER", name));
+        Path tests = Files.createDirectories(module.resolve("src/test/java/example"));
+        String testClass = "reporting".equals(name) ? "BillingTest" : "OrdersTest";
+        Files.writeString(tests.resolve(testClass + ".java"),
+                "package example;\n\npublic class " + testClass + " {\n}\n");
+    }
+
+    @Test
+    void anInheritedBomImportedAtTheProjectVersionResolvesAgainstTheSelectedModule(@TempDir Path tempDir)
+            throws Exception {
+        // Maven resolves ${project.version} against the module that inherits the import, not the POM that wrote
+        // it, so where the import sits cannot change the framework version the application ends up with.
+        assertFrameworkBomAtTheModuleVersion(tempDir.resolve("inherited"), true);
+        assertFrameworkBomAtTheModuleVersion(tempDir.resolve("declared"), false);
+    }
+
+    /** A parent at 2.7.0 and an application at 2.7.6, with the framework BOM imported at ${project.version}. */
+    private static void assertFrameworkBomAtTheModuleVersion(Path project, boolean importInParent) throws Exception {
+        String frameworkImport = """
+                <dependency><groupId>org.springframework.boot</groupId>
+                  <artifactId>spring-boot-dependencies</artifactId><version>${project.version}</version>
+                  <type>pom</type><scope>import</scope></dependency>
+                """;
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>2.7.0</version><packaging>pom</packaging>
+                <dependencyManagement><dependencies>
+                  <dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-bom</artifactId><version>3.20.0</version>
+                    <type>pom</type><scope>import</scope></dependency>
+                  PARENT_IMPORT_PLACEHOLDER
+                </dependencies></dependencyManagement></project>
+                """.replace("PARENT_IMPORT_PLACEHOLDER", importInParent ? frameworkImport : ""));
+        Path app = Files.createDirectories(project.resolve("app"));
+        Files.writeString(app.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>2.7.0</version>
+                    <relativePath>../pom.xml</relativePath></parent><artifactId>spring-app</artifactId>
+                  <version>2.7.6</version>
+                  <dependencyManagement><dependencies>
+                    APP_IMPORT_PLACEHOLDER
+                  </dependencies></dependencyManagement>
+                  <dependencies><dependency><groupId>org.apache.camel.springboot</groupId>
+                    <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies>
+                </project>
+                """.replace("APP_IMPORT_PLACEHOLDER", importInParent ? "" : frameworkImport));
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="project-version-bom-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        Properties config = configAfterInit(project);
+        assertEquals("app", config.getProperty("project.sourcePath"), project::toString);
+        assertEquals("3.20.0", config.getProperty("project.platformBomVersion"), project::toString);
+        assertEquals("2.7.6", config.getProperty("project.springBootVersion"), project::toString);
+    }
+
+    /** The aggregator POM of a two-module Camel 4 reactor, returning the reactor root. */
+    private static Path writeAggregator(Path reactor) throws Exception {
+        Files.createDirectories(reactor);
+        Files.writeString(reactor.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                <modules><module>orders</module><module>billing</module></modules>
+                <dependencyManagement><dependencies><dependency>
+                  <groupId>org.apache.camel.springboot</groupId><artifactId>camel-spring-boot-bom</artifactId>
+                  <version>4.22.1</version><type>pom</type><scope>import</scope>
+                </dependency></dependencies></dependencyManagement></project>
+                """);
+        return reactor;
+    }
+
+    /** Run init on the project, assert it succeeded, and return the configuration it wrote. */
+    private static Properties configAfterInit(Path project) throws Exception {
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(project, printer).doCall(), printer.output());
+        Properties config = new Properties();
+        try (var input = Files.newInputStream(project.resolve(".camel-kit/config.properties"))) {
+            config.load(input);
+        }
+        return config;
+    }
+
+    /** A reactor module that declares its own Camel Spring Boot starter version and owns one XML route. */
+    private static void writeStarterModule(Path module, String name, String starterVersion) throws Exception {
+        writeStarterModule(module, name, starterVersion, null);
+    }
+
+    /** The same, additionally depending on the sibling "orders" named through the given group expression. */
+    private static void writeStarterModule(Path module, String name, String starterVersion, String siblingGroup)
+            throws Exception {
+        writeStarterModule(module, name, starterVersion, siblingGroup, null);
+    }
+
+    /** The same, with the sibling dependency declared at the given Maven scope. */
+    private static void writeStarterModule(
+            Path module, String name, String starterVersion, String siblingGroup, String siblingScope)
+            throws Exception {
+        writeStarterModule(module, name, starterVersion, siblingGroup, siblingScope, null);
+    }
+
+    /** The same, with the sibling's scope supplied by the module's own dependency management instead. */
+    private static void writeStarterModule(
+            Path module, String name, String starterVersion, String siblingGroup, String siblingScope,
+            String managedSiblingScope)
+            throws Exception {
+        Files.createDirectories(module);
+        Files.writeString(module.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>NAME_PLACEHOLDER</artifactId><version>1</version>
+                PROPERTIES_PLACEHOLDER
+                MANAGEMENT_PLACEHOLDER
+                <dependencies>SIBLING_PLACEHOLDER<dependency><groupId>org.apache.camel.springboot</groupId>
+                <artifactId>camel-spring-boot-starter</artifactId>
+                <version>STARTER_VERSION_PLACEHOLDER</version></dependency></dependencies></project>
+                """.replace("NAME_PLACEHOLDER", name)
+                .replace("MANAGEMENT_PLACEHOLDER", managedSiblingScope == null
+                        ? ""
+                        : "<dependencyManagement><dependencies><dependency><groupId>example</groupId>"
+                          + "<artifactId>orders</artifactId><version>1</version><scope>" + managedSiblingScope
+                          + "</scope></dependency></dependencies></dependencyManagement>")
+                .replace("PROPERTIES_PLACEHOLDER", siblingGroup == null
+                        ? "" : "<properties><company.group>example</company.group></properties>")
+                .replace("SIBLING_PLACEHOLDER", siblingGroup == null
+                        ? "" : "<dependency><groupId>" + siblingGroup + "</groupId>"
+                               + "<artifactId>orders</artifactId><version>1</version>"
+                               + (siblingScope == null ? "" : "<scope>" + siblingScope + "</scope>")
+                               + "</dependency>")
+                .replace("STARTER_VERSION_PLACEHOLDER", starterVersion));
+        Path routes = Files.createDirectories(module.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="NAME_PLACEHOLDER-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """.replace("NAME_PLACEHOLDER", name));
+    }
+
+    @Test
+    void normalInitUsesEffectiveCamelAndFuseEvidenceFromLocalParent(@TempDir Path tempDir) throws Exception {
+        assertInheritedVersionSelection(tempDir.resolve("managed-camel-four"), "3.22.0", "4.12.0", null,
+                null, false, null);
+        assertInheritedVersionSelection(tempDir.resolve("explicit-camel-four"), "3.22.0", null, "4.12.0",
+                null, false, null);
+        assertInheritedVersionSelection(tempDir.resolve("inherited-camel-three"), null, "3.22.0", null,
+                null, true, "camel-upgrade");
+        assertInheritedVersionSelection(tempDir.resolve("inherited-fuse"), "2.23.2", null, null,
+                "7.11.1", true, "fuse");
+    }
+
+    private static void assertInheritedVersionSelection(
+            Path project, String camelProperty, String importedCamelBom,
+            String explicitDependencyVersion, String fuseBomVersion,
+            boolean selected, String expectedFamily)
+            throws Exception {
+        Files.createDirectories(project);
+        String properties = camelProperty == null
+                ? "" : "<properties><camel.version>" + camelProperty
+                       + "</camel.version></properties>";
+        String camelBom = importedCamelBom == null ? "" : """
+                <dependency><groupId>org.apache.camel</groupId><artifactId>camel-bom</artifactId>
+                <version>VERSION_PLACEHOLDER</version><type>pom</type><scope>import</scope></dependency>
+                """.replace("VERSION_PLACEHOLDER", importedCamelBom);
+        String fuseBom = fuseBomVersion == null ? "" : """
+                <dependency><groupId>org.jboss.redhat-fuse</groupId><artifactId>fuse-springboot-bom</artifactId>
+                <version>VERSION_PLACEHOLDER</version><type>pom</type><scope>import</scope></dependency>
+                """.replace("VERSION_PLACEHOLDER", fuseBomVersion);
+        Files.writeString(project.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                PROPERTIES_PLACEHOLDER<dependencyManagement><dependencies>CAMEL_BOM_PLACEHOLDER
+                FUSE_BOM_PLACEHOLDER</dependencies></dependencyManagement></project>
+                """.replace("PROPERTIES_PLACEHOLDER", properties).replace("CAMEL_BOM_PLACEHOLDER", camelBom)
+                .replace("FUSE_BOM_PLACEHOLDER", fuseBom));
+
+        Path app = Files.createDirectories(project.resolve("app"));
+        String dependencyVersion = explicitDependencyVersion == null
+                ? ""
+                : "<version>" + explicitDependencyVersion + "</version>";
+        String artifact = fuseBomVersion == null ? "camel-main" : "camel-core";
+        Files.writeString(app.resolve("pom.xml"),
+                """
+                        <project><modelVersion>4.0.0</modelVersion><parent><groupId>example</groupId>
+                        <artifactId>platform</artifactId><version>1</version><relativePath>../pom.xml</relativePath></parent>
+                        <artifactId>application</artifactId><dependencies><dependency><groupId>org.apache.camel</groupId>
+                        <artifactId>ARTIFACT_PLACEHOLDER</artifactId>DEPENDENCY_VERSION_PLACEHOLDER</dependency></dependencies></project>
+                        """
+                        .replace("ARTIFACT_PLACEHOLDER", artifact)
+                        .replace("DEPENDENCY_VERSION_PLACEHOLDER", dependencyVersion));
+        Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="inherited-version-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(project, printer).doCall(), printer.output());
+        String config = Files.readString(project.resolve(".camel-kit/config.properties"));
+        if (selected) {
+            assertTrue(config.contains("project.sourcePlatform=" + expectedFamily), config);
+            assertTrue(config.contains("project.sourcePath=app"), config);
+        } else {
+            assertFalse(config.contains("project.sourcePlatform=camel-upgrade"), config);
+        }
+    }
+
+    @Test
+    void fuseInitAndGraphRegenerationStayInTheFuseModule(@TempDir Path tempDir) throws Exception {
+        Path legacy = Files.createDirectories(tempDir.resolve("legacy"));
+        Files.writeString(legacy.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>legacy-fuse</artifactId><version>1</version>
+                <dependencyManagement><dependencies><dependency>
+                <groupId>org.jboss.redhat-fuse</groupId><artifactId>fuse-springboot-bom</artifactId>
+                <version>7.11.1</version><type>pom</type><scope>import</scope>
+                </dependency></dependencies></dependencyManagement><dependencies>
+                <dependency><groupId>org.apache.camel.springboot</groupId>
+                <artifactId>camel-spring-boot-starter</artifactId></dependency></dependencies></project>
+                """);
+        Path legacyRoutes = Files.createDirectories(legacy.resolve("src/main/resources"));
+        Files.writeString(legacyRoutes.resolve("fuse-routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="legacy-fuse-route"><from uri="direct:fuse"/></route>
+                </camelContext>
+                """);
+
+        Path modern = Files.createDirectories(tempDir.resolve("modern"));
+        Files.writeString(modern.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>modern-camel</artifactId><version>1</version><dependencies>
+                <dependency><groupId>org.apache.camel</groupId><artifactId>camel-main</artifactId>
+                <version>4.12.0</version></dependency></dependencies></project>
+                """);
+        Path modernRoutes = Files.createDirectories(modern.resolve("src/main/resources"));
+        Files.writeString(modernRoutes.resolve("modern-routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="modern-camel-route"><from uri="direct:modern"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+        Path configFile = tempDir.resolve(".camel-kit/config.properties");
+        String config = Files.readString(configFile);
+        assertTrue(config.contains("project.sourcePlatform=fuse"), config);
+        assertTrue(config.contains("project.sourcePath=legacy"), config);
+        Path graphFile = tempDir.resolve(".camel-kit/project-graph.json");
+        var initialized = org.apache.camel.kit.graph.GraphSerializer.read(graphFile);
+        assertTrue(initialized.hasNode("route:legacy-fuse-route"));
+        assertFalse(initialized.hasNode("route:modern-camel-route"));
+        assertTrue(initialized.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                .anyMatch(node -> "pom.xml".equals(node.properties().get("file"))));
+        assertFalse(initialized.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                .anyMatch(node -> "modern/pom.xml".equals(node.properties().get("file"))));
+
+        var regenerate = new CommandRunner(new org.apache.camel.kit.command.graph.GraphGenerateCommand());
+        assertEquals(0, regenerate.execute("--project-dir", tempDir.toString(), "-o", graphFile.toString()));
+        var regenerated = org.apache.camel.kit.graph.GraphSerializer.read(graphFile);
+        assertTrue(regenerated.hasNode("route:legacy-fuse-route"));
+        assertFalse(regenerated.hasNode("route:modern-camel-route"),
+                "Graph generation must retain the saved Fuse module boundary");
+        assertTrue(regenerated.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                .anyMatch(node -> "pom.xml".equals(node.properties().get("file"))));
+        assertFalse(regenerated.findByType(org.apache.camel.kit.graph.model.NodeType.MAVEN_ARTIFACT).stream()
+                .anyMatch(node -> "modern/pom.xml".equals(node.properties().get("file"))));
+    }
+
+    @Test
+    void camelJmsFuseQualifierSelectsFuseDuringNormalInit(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>fuse-jms</artifactId><version>1</version><dependencies>
+                <dependency><groupId>org.apache.camel</groupId><artifactId>camel-jms</artifactId>
+                <version>2.23.2.fuse-7_11_1-00015</version></dependency></dependencies></project>
+                """);
+        Path routes = Files.createDirectories(tempDir.resolve("src/main/resources"));
+        Files.writeString(routes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="fuse-jms-route"><from uri="direct:start"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        assertEquals(0, initCommand(tempDir, printer).doCall(), printer.output());
+        String config = Files.readString(tempDir.resolve(".camel-kit/config.properties"));
+        assertTrue(config.contains("project.sourcePath=.\n") || config.contains("project.sourcePath=.\r\n"),
+                "A workspace-root source scope is saved as '.', never as an empty value: " + config);
+        assertTrue(config.contains("project.sourcePlatform=fuse"), config);
+        var graph = org.apache.camel.kit.graph.GraphSerializer.read(tempDir.resolve(".camel-kit/project-graph.json"));
+        assertTrue(graph.hasNode("route:fuse-jms-route"));
+        assertTrue(graph.findByType(org.apache.camel.kit.graph.model.NodeType.CONFIG_PROPERTY).stream()
+                .anyMatch(node -> "camel-version-evidence".equals(node.properties().get("kind"))
+                        && "dependency camel-jms".equals(node.properties().get("source"))
+                        && "2.23.2.fuse-7_11_1-00015".equals(node.properties().get("version"))));
+    }
+
+    @Test
+    void initRequiresOneModuleWhenSeveralFuseApplicationsAreDetected(@TempDir Path tempDir) throws Exception {
+        for (String module : List.of("billing", "orders")) {
+            Path app = Files.createDirectories(tempDir.resolve(module));
+            Files.writeString(app.resolve("pom.xml"), """
+                    <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                    <artifactId>fuse-app</artifactId><version>1</version><dependencyManagement><dependencies>
+                    <dependency><groupId>org.jboss.redhat-fuse</groupId><artifactId>fuse-springboot-bom</artifactId>
+                    <version>7.11.1</version><type>pom</type><scope>import</scope></dependency>
+                    </dependencies></dependencyManagement></project>
+                    """);
+            Path routes = Files.createDirectories(app.resolve("src/main/resources"));
+            Files.writeString(routes.resolve("routes.xml"), """
+                    <camelContext xmlns="http://camel.apache.org/schema/spring">
+                      <route id="%s-route"><from uri="direct:start"/></route>
+                    </camelContext>
+                    """.replace("%s", module));
+        }
+        Path modern = Files.createDirectories(tempDir.resolve("new-app"));
+        Files.writeString(modern.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                <artifactId>modern</artifactId><version>1</version><dependencies>
+                <dependency><groupId>org.apache.camel</groupId><artifactId>camel-main</artifactId>
+                <version>4.12.0</version></dependency></dependencies></project>
+                """);
+        Path modernRoutes = Files.createDirectories(modern.resolve("src/main/resources"));
+        Files.writeString(modernRoutes.resolve("routes.xml"), """
+                <camelContext xmlns="http://camel.apache.org/schema/spring">
+                  <route id="modern-only"><from uri="direct:modern"/></route>
+                </camelContext>
+                """);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(tempDir, printer);
+        command.sourcePlatform = "fuse";
+        assertEquals(1, command.doCall(), printer.output());
+        assertTrue(printer.output().contains("Several fuse application modules"), printer.output());
+        assertFalse(Files.exists(tempDir.resolve(".camel-kit")),
+                "Ambiguous module selection must be resolved before init writes workspace files");
     }
 
     @Test

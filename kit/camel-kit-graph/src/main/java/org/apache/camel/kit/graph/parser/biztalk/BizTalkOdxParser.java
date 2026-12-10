@@ -47,6 +47,10 @@ public class BizTalkOdxParser {
      * @param graph   the project graph to populate
      */
     public void parse(Path odxFile, ProjectGraph graph) {
+        parse(odxFile.getParent(), odxFile, graph);
+    }
+
+    public void parse(Path projectRoot, Path odxFile, ProjectGraph graph) {
         try {
             if (!Files.exists(odxFile)) {
                 return;
@@ -56,10 +60,11 @@ public class BizTalkOdxParser {
                     org.apache.camel.kit.graph.parser.GraphParser.readSource(odxFile), StandardCharsets.UTF_8);
             String xmlContent = extractXmlContent(content);
             if (xmlContent == null || xmlContent.isEmpty()) {
+                warningConsumer.accept("Failed to parse BizTalk ODX file: " + odxFile + " - embedded XML is missing");
                 return;
             }
 
-            parseOdxXml(xmlContent, graph);
+            parseOdxXml(xmlContent, projectRoot, odxFile, graph);
         } catch (Exception e) {
             warningConsumer.accept("Failed to parse BizTalk ODX file: " + odxFile + " - " + e.getMessage());
         }
@@ -85,7 +90,7 @@ public class BizTalkOdxParser {
     /**
      * Parse the extracted XML content using StAX.
      */
-    private void parseOdxXml(String xmlContent, ProjectGraph graph) throws Exception {
+    private void parseOdxXml(String xmlContent, Path projectRoot, Path odxFile, ProjectGraph graph) throws Exception {
         XMLInputFactory factory = XMLInputFactory.newInstance();
         factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
         factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
@@ -100,7 +105,7 @@ public class BizTalkOdxParser {
                     String elementType = reader.getAttributeValue(null, "Type");
 
                     if ("Module".equals(elementType)) {
-                        parseModule(reader, graph);
+                        parseModule(reader, projectRoot, odxFile, graph);
                     }
                 }
             }
@@ -112,7 +117,8 @@ public class BizTalkOdxParser {
     /**
      * Parse Module element and its descendants.
      */
-    private void parseModule(XMLStreamReader reader, ProjectGraph graph) throws Exception {
+    private void parseModule(XMLStreamReader reader, Path projectRoot, Path odxFile, ProjectGraph graph)
+            throws Exception {
         String namespace = null;
         int depth = 1;
 
@@ -133,7 +139,7 @@ public class BizTalkOdxParser {
                     String elementType = reader.getAttributeValue(null, "Type");
                     if ("ServiceDeclaration".equals(elementType) && depth == 1) {
                         // ServiceDeclaration is a direct child of Module
-                        parseServiceDeclaration(reader, namespace, graph);
+                        parseServiceDeclaration(reader, namespace, projectRoot, odxFile, graph);
                         // Don't increment depth here because parseServiceDeclaration consumes the entire element
                     } else {
                         depth++;
@@ -150,7 +156,8 @@ public class BizTalkOdxParser {
     /**
      * Parse ServiceDeclaration element and its children.
      */
-    private void parseServiceDeclaration(XMLStreamReader reader, String namespace, ProjectGraph graph)
+    private void parseServiceDeclaration(
+            XMLStreamReader reader, String namespace, Path projectRoot, Path odxFile, ProjectGraph graph)
             throws Exception {
         String orchestrationName = null;
         String orchId = null;
@@ -175,6 +182,7 @@ public class BizTalkOdxParser {
                         Map<String, String> nodeProps = new HashMap<>();
                         nodeProps.put("name", orchestrationName);
                         nodeProps.put("namespace", namespace);
+                        nodeProps.put("file", projectRoot.relativize(odxFile).toString().replace('\\', '/'));
 
                         GraphNode orchNode = new GraphNode(orchId, BizTalkGraphAdapter.ORCHESTRATION, nodeProps);
                         graph.addNode(orchNode);

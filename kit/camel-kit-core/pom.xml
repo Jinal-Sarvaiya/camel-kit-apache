@@ -13,10 +13,30 @@
     <name>Camel Kit :: Core</name>
 
     <properties>
-        <camel.kit.packs></camel.kit.packs>
+        <camel.kit.packs>mule,biztalk,camel-upgrade,fuse</camel.kit.packs>
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-kit-packs-mule</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-kit-packs-biztalk</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-kit-packs-camel-upgrade</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-kit-packs-fuse</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.aesh</groupId>
             <artifactId>aesh</artifactId>

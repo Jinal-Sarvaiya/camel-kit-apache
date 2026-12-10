@@ -17,10 +17,10 @@ def check_pack_selection(consumer, plugin, fixture):
     descriptor = Path("META-INF/camel-kit/packs/no-mule/pack.yaml")
     pack = consumer / descriptor
     pack.parent.mkdir(parents=True)
-    pack.write_text("id: no-mule\nschema: 1\nrequires: [core]\nexclude: [provider/mule, provider/mule-xml]\n")
+    pack.write_text("id: no-mule\nschema: 1\nrequires: [core, mule]\nexclude: [provider/mule, provider/mule-xml]\n")
     catalog = consumer / "selected.zip"
     subprocess.run(["java", "-cp", os.pathsep.join(map(str, [consumer, plugin])),
-                    "org.apache.camel.kit.workflow.SkillPackCompiler", catalog, "no-mule"], check=True)
+                    "org.apache.camel.kit.workflow.SkillPackCompiler", catalog, "mule,no-mule"], check=True)
     candidate = consumer / "three-packs.jar"
     default = "META-INF/camel-kit/default-catalog.zip"
     selection = "META-INF/camel-kit/selected-packs.txt"

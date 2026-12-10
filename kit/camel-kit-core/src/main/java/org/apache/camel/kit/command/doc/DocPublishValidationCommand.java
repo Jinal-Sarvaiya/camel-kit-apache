@@ -40,6 +40,9 @@ public class DocPublishValidationCommand extends CliCommand {
             Path root = project.toRealPath();
             Path draft = resolveDraft(root);
             Path docs = DocumentationEvidence.resolve(project, Path.of("docs"));
+            if (!Files.exists(draft, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new NoSuchFileException(draft.toString());
+            }
             if (!docs.equals(draft.getParent())
                     || !draft.getFileName().toString().matches("validation-report-draft-[a-zA-Z0-9_-]+\\.md")
                     || !Files.isRegularFile(draft) || Files.size(draft) == 0) {

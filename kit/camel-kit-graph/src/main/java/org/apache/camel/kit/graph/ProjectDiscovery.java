@@ -9,6 +9,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
+import org.apache.camel.kit.graph.model.EdgeType;
+import org.apache.camel.kit.graph.model.GraphEdge;
 import org.apache.camel.kit.graph.model.GraphNode;
 import org.apache.camel.kit.graph.model.NodeType;
 
@@ -380,7 +382,15 @@ public final class ProjectDiscovery {
     }
 
     private static boolean detectTests(ProjectGraph graph) {
-        // Look for test-scoped dependencies or test files
+        // A dependency on a reactor module points at that module's own artifact node, which describes the module
+        // rather than how a consumer depends on it, so the scope is carried by the edge.
+        for (GraphEdge edge : graph.getEdges()) {
+            if (edge.type().equals(EdgeType.DEPENDS_ON) && "test".equals(edge.properties().get("scope"))) {
+                return true;
+            }
+        }
+
+        // Graphs written before the scope moved onto the edge, and parsers that record only an artifact, keep it here.
         for (GraphNode node : graph.findByType(NodeType.MAVEN_ARTIFACT)) {
             String scope = node.properties().get("scope");
             if ("test".equals(scope)) {

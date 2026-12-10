@@ -150,7 +150,7 @@ The `camel-kit-graph` module builds a property graph of the project structure by
 | `ROUTES_TO` | A route produces to an endpoint | `XmlRouteParser`, `YamlRouteParser`, `JavaGraphParser`, `GroovyGraphParser` |
 | `PROCESSES` | A route contains a processor step | `XmlRouteParser`, `YamlRouteParser`, `JavaGraphParser`, `GroovyGraphParser` |
 | `LINKS_TO` | A producer route is linked to a consumer route via direct/seda endpoints | `CrossLinker` |
-| `DEPENDS_ON` | A Maven artifact depends on another artifact | `PomParser` |
+| `DEPENDS_ON` | A Maven artifact depends on another artifact, with the declared Maven `scope` on the edge because a dependency on a reactor module shares that module's own node | `PomParser` |
 | `USES_COMPONENT` | An endpoint uses a Maven artifact (scheme to camel-{scheme} convention) | `CrossLinker` |
 | `CONFIGURES` | A config property configures an endpoint, datasource, or other target | `CrossLinker`, `PropertyBindingParser` |
 | `INJECTS_INTO` | A bean is injected into a field or constructor | `JavaGraphParser` |

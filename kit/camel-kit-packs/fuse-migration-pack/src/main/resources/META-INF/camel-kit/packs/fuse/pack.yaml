@@ -1,0 +1,20 @@
+id: fuse
+schema: 1
+guides:
+  - guides/fuse-phase1.md
+  - guides/fuse-phase2.md
+migrationPhases:
+  - step: F1
+    guide: guides/fuse-phase1.md
+    tokens: "3.5K"
+    when: Fuse 6.x/7.x detected
+  - step: F2
+    guide: guides/fuse-phase2.md
+    tokens: "4K"
+    when: Fuse 6.x/7.x detected
+add:
+  provider/fuse:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.model.GraphTypeAdapter
+      implementation: org.apache.camel.kit.graph.adapter.camel.CamelGraphAdapter

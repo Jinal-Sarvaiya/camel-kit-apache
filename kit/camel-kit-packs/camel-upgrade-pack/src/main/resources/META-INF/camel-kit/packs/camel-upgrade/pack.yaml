@@ -1,0 +1,47 @@
+id: camel-upgrade
+schema: 1
+guides:
+  - guides/camel-version-phase1.md
+  - guides/camel-version-phase2.md
+  - guides/camel2-component-mapping.md
+  - guides/camel2-dataformat-mapping.md
+  - guides/camel2-eip-mapping.md
+  - guides/camel2-language-mapping.md
+  - guides/camel2-platform-changes.md
+migrationPhases:
+  - step: B1
+    guide: guides/camel-version-phase1.md
+    sharedGuide: guides/camel2-component-mapping.md
+    tokens: "2.5K"
+    when: Camel 2.x/3.x source
+  - step: B1
+    guide: guides/camel-version-phase1.md
+    sharedGuide: guides/camel2-eip-mapping.md
+    tokens: "0.8K"
+    when: Camel 2.x source
+  - step: B1
+    guide: guides/camel-version-phase1.md
+    sharedGuide: guides/camel2-platform-changes.md
+    tokens: "1.7K"
+    when: Camel 2.x on Karaf/Blueprint
+  - step: B2
+    guide: guides/camel-version-phase2.md
+    sharedGuide: guides/camel2-component-mapping.md
+    tokens: "3.8K"
+    when: Camel 2.x/3.x source
+  - step: B2
+    guide: guides/camel-version-phase2.md
+    sharedGuide: guides/camel2-dataformat-mapping.md
+    tokens: "0.7K"
+    when: Camel 2.x source
+  - step: B2
+    guide: guides/camel-version-phase2.md
+    sharedGuide: guides/camel2-language-mapping.md
+    tokens: "0.7K"
+    when: Camel 2.x source
+add:
+  provider/camel:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.model.GraphTypeAdapter
+      implementation: org.apache.camel.kit.graph.adapter.camel.CamelGraphAdapter

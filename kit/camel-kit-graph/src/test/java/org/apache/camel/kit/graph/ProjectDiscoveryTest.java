@@ -5,6 +5,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.camel.kit.graph.model.EdgeType;
+import org.apache.camel.kit.graph.model.GraphEdge;
 import org.apache.camel.kit.graph.model.GraphNode;
 import org.apache.camel.kit.graph.model.NodeType;
 
@@ -190,6 +192,29 @@ class ProjectDiscoveryTest {
         ProjectDiscovery.DiscoveryResult result = ProjectDiscovery.discover(graph);
 
         assertTrue(result.hasTests());
+    }
+
+    @Test
+    void detectsTestsFromATestScopedDependencyOnAReactorModule() {
+        // A dependency on a sibling points at that module's own node, which describes the module and so carries
+        // no consumer scope. Only the edge can say that billing depends on orders for its tests.
+        assertTrue(ProjectDiscovery.discover(reactorDependingOnASibling("test")).hasTests());
+        assertFalse(ProjectDiscovery.discover(reactorDependingOnASibling("compile")).hasTests(),
+                "A compile-scoped sibling is not a test signal");
+    }
+
+    private static ProjectGraph reactorDependingOnASibling(String scope) {
+        ProjectGraph graph = new ProjectGraph();
+        graph.addNode(new GraphNode(
+                "maven:example:billing", NodeType.MAVEN_ARTIFACT,
+                Map.of("groupId", "example", "artifactId", "billing", "file", "billing/pom.xml")));
+        graph.addNode(new GraphNode(
+                "maven:example:orders", NodeType.MAVEN_ARTIFACT,
+                Map.of("groupId", "example", "artifactId", "orders", "file", "orders/pom.xml")));
+        graph.addEdge(new GraphEdge(
+                "maven:example:billing", "maven:example:orders", EdgeType.DEPENDS_ON,
+                Map.of("scope", scope)));
+        return graph;
     }
 
     @Test

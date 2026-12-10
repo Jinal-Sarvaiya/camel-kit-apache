@@ -19,7 +19,20 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 
 /** Versioned declarations of one build-time module. Keys are stable across explicitly selected replacements. */
 record SkillPack(String id, int schema, List<String> requires, Map<String, Entry> add, Map<String, Entry> replace,
-        List<String> exclude, List<String> skillTrees) {
+        List<String> exclude, List<String> skillTrees, List<String> guides, List<MigrationPhase> migrationPhases) {
+
+    SkillPack(String id, int schema, List<String> requires, Map<String, Entry> add, Map<String, Entry> replace,
+              List<String> exclude, List<String> skillTrees) {
+        this(id, schema, requires, add, replace, exclude, skillTrees, List.of(), List.of());
+    }
+
+    SkillPack(String id, int schema, List<String> requires, Map<String, Entry> add, Map<String, Entry> replace,
+              List<String> exclude, List<String> skillTrees, List<String> guides) {
+        this(id, schema, requires, add, replace, exclude, skillTrees, guides, List.of());
+    }
+
+    record MigrationPhase(String step, String guide, String sharedGuide, String tokens, String when) {
+    }
 
     static final ObjectMapper YAML = new ObjectMapper(
             YAMLFactory.builder()
@@ -62,6 +75,8 @@ record SkillPack(String id, int schema, List<String> requires, Map<String, Entry
         replace = replace == null ? Map.of() : Map.copyOf(replace);
         skillTrees = skillTrees == null ? List.of() : List.copyOf(skillTrees);
         exclude = exclude == null ? List.of() : List.copyOf(exclude);
+        guides = guides == null ? List.of() : List.copyOf(guides);
+        migrationPhases = migrationPhases == null ? List.of() : List.copyOf(migrationPhases);
     }
 
     static Map<String, SkillPack> load(ClassLoader loader, List<String> selected) throws IOException {

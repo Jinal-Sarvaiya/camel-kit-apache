@@ -4,9 +4,11 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -75,10 +77,11 @@ public class PomParser implements GraphParser {
                         "Failed to parse POM: " + file
                                                    + " (Maven parent requires groupId, artifactId and version)");
             }
-            models.put(file.normalize(), model);
+            models.put(file.toAbsolutePath().normalize(), model);
         }
         Workspace resolution = new Workspace(withAncestorContext(projectRoot, models));
-        models.forEach((file, model) -> parsePom(file, projectRoot, graph, model, resolution));
+        models.forEach(
+                (file, model) -> parsePom(file, projectRoot.toAbsolutePath().normalize(), graph, model, resolution));
     }
 
     /**
@@ -95,46 +98,69 @@ public class PomParser implements GraphParser {
         if (!scanRoot.startsWith(resolutionRoot) || scanRoot.equals(resolutionRoot)) {
             return scanned;
         }
-        Map<Path, Model> resolution = new LinkedHashMap<>(scanned);
-        var pending = new java.util.ArrayDeque<>(scanned.keySet());
+        Map<Path, Model> candidates = new LinkedHashMap<>(scanned);
+        List<Path> enclosing = enclosingPoms(scanRoot, resolutionRoot);
         int budget = scanned.size() + MAX_CONTEXT_POMS;
-        // Aggregation is not inheritance: a reactor may list a module in <modules> that declares no <parent> at all,
-        // and then nothing the module itself writes points upwards. The POM of every directory between the scanned
-        // module and the resolution root is read as well, so the enclosing reactor is reached either way.
-        for (Path enclosing : enclosingPoms(scanRoot, resolutionRoot)) {
-            if (resolution.size() >= budget) {
-                break;
-            }
-            addContext(resolution, pending, resolutionRoot, enclosing);
+        var pending = new ArrayDeque<>(scanned.keySet());
+        for (Path pom : enclosing) {
+            addContext(candidates, pending, resolutionRoot, pom, budget);
         }
-        while (!pending.isEmpty() && resolution.size() < budget) {
-            Path file = pending.poll();
-            Model model = resolution.get(file);
-            if (model == null) {
-                continue;
+
+        Workspace workspace = new Workspace(candidates);
+        Map<Path, List<Path>> modulesByPom = new LinkedHashMap<>();
+        while (!pending.isEmpty()) {
+            Path file = pending.remove();
+            // Load the declared parent chain before interpolating this aggregator's module paths.
+            Path ancestor = file;
+            Set<Path> visited = new HashSet<>();
+            while (ancestor != null && candidates.containsKey(ancestor) && visited.add(ancestor)) {
+                ancestor = parentPomCandidate(ancestor, candidates.get(ancestor).getParent());
+                addContext(candidates, pending, resolutionRoot, ancestor, budget);
             }
-            // A module resolves against the whole reactor, not only its own ancestors: the BOM it imports is
-            // commonly a sibling. Both directions of the reactor's own declarations are followed — the parent a
-            // POM names, and the modules an aggregator names — so a scoped build sees what Maven would.
-            for (Path related : relatedPoms(file, model)) {
-                if (resolution.size() >= budget) {
-                    break;
+            Model model = candidates.get(file);
+            List<Path> modules = modulePoms(file, model, modelProperties(file, model, workspace));
+            modulesByPom.put(file, modules);
+            for (Path module : modules) {
+                addContext(candidates, pending, resolutionRoot, module, budget);
+            }
+        }
+
+        // An enclosing build contributes siblings only if its module declarations reach the selected POM.
+        // Inheritance is independent: a non-member can still inherit management directly from a local parent.
+        Set<Path> members = new LinkedHashSet<>(scanned.keySet());
+        for (Path pom : enclosing) {
+            Set<Path> reactor = new LinkedHashSet<>();
+            pending.add(pom);
+            while (!pending.isEmpty()) {
+                Path member = pending.remove();
+                if (candidates.containsKey(member) && reactor.add(member)) {
+                    pending.addAll(modulesByPom.getOrDefault(member, List.of()));
                 }
-                addContext(resolution, pending, resolutionRoot, related);
+            }
+            if (reactor.contains(scanRoot.resolve("pom.xml"))) {
+                members.addAll(reactor);
+            }
+        }
+        Map<Path, Model> resolution = new LinkedHashMap<>();
+        for (Path member : members) {
+            Path file = member;
+            while (file != null && !resolution.containsKey(file)) {
+                Model model = candidates.get(file);
+                resolution.put(file, model);
+                file = localParentFile(file, model, workspace, workspace.inheritedProperties(file));
             }
         }
         return resolution;
     }
 
-    /** Reads one more POM as resolution context and queues what it points at, unless it is already known. */
     private static void addContext(
-            Map<Path, Model> resolution, java.util.Deque<Path> pending, Path resolutionRoot, Path file) {
-        if (resolution.containsKey(file)) {
+            Map<Path, Model> candidates, ArrayDeque<Path> pending, Path root, Path file, int budget) {
+        if (file == null || candidates.containsKey(file) || candidates.size() >= budget) {
             return;
         }
-        Model model = contextModel(resolutionRoot, file);
+        Model model = contextModel(root, file);
         if (model != null) {
-            resolution.put(file, model);
+            candidates.put(file, model);
             pending.add(file);
         }
     }
@@ -156,23 +182,21 @@ public class PomParser implements GraphParser {
         return poms;
     }
 
-    /** The POMs this one points at within its own reactor: the parent it declares, and the modules it aggregates. */
-    private static List<Path> relatedPoms(Path file, Model model) {
+    /** Module declarations from this POM and its default profiles, interpolated in the declaring model. */
+    private static List<Path> modulePoms(Path file, Model model, Properties properties) {
         List<Path> related = new ArrayList<>();
-        Path parentFile = parentPomCandidate(file, model.getParent());
-        if (parentFile != null) {
-            related.add(parentFile);
-        }
         // A scoped graph uses the reactor described by the POM's defaults. Profile modules use the same
         // resolution root and context budget as unconditional modules.
         List<String> modules = new ArrayList<>(model.getModules());
         for (var profile : model.getProfiles()) {
             if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
+                properties.putAll(profile.getProperties());
                 modules.addAll(profile.getModules());
             }
         }
         for (String module : modules) {
-            if (module == null || module.isBlank()) {
+            module = resolveProperty(module, properties);
+            if (module == null || module.isBlank() || module.contains("${")) {
                 continue;
             }
             Path declared = Path.of(module);

@@ -1542,7 +1542,7 @@ public class InitService {
             return List.of("./mvnw", "test", "-B", "-q");
         }
         String relative = wrapper.relativize(scanned).toString().replace('\\', '/');
-        if (!isDeclaredModule(wrapper, scanned)) {
+        if (!mayBeReactorMember(wrapper, scanned)) {
             return standaloneTestCommand(relative);
         }
         return List.of("./mvnw", "test", "-B", "-q", "-pl", relative, "-am");
@@ -1552,8 +1552,8 @@ public class InitService {
         return List.of("./mvnw", "-f", module + "/pom.xml", "test", "-B", "-q");
     }
 
-    /** Whether any aggregator declares this module, unconditionally or through a profile. */
-    private static boolean isDeclaredModule(Path wrapperDir, Path modulePath) {
+    /** Let the wrapper resolve membership when a module declaration depends on Maven properties. */
+    private static boolean mayBeReactorMember(Path wrapperDir, Path modulePath) {
         var pending = new ArrayDeque<Path>();
         var visited = new HashSet<Path>();
         pending.add(wrapperDir.resolve("pom.xml"));
@@ -1570,6 +1570,9 @@ public class InitService {
                 return true;
             }
             for (String module : aggregatedModules(pom)) {
+                if (module != null && module.contains("${")) {
+                    return true;
+                }
                 if (module == null || module.isBlank() || Path.of(module).isAbsolute()) {
                     continue;
                 }

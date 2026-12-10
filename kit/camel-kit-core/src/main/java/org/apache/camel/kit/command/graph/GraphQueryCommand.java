@@ -12,7 +12,7 @@ import org.apache.camel.kit.command.PathConverter;
 import org.apache.camel.kit.graph.GraphSerializer;
 import org.apache.camel.kit.graph.GraphTypeRegistry;
 import org.apache.camel.kit.graph.ProjectGraph;
-import org.apache.camel.kit.workflow.SkillCatalog;
+import org.apache.camel.kit.workflow.MigrationParsers;
 
 import org.aesh.command.option.Option;
 import org.aesh.command.option.OptionVisibility;
@@ -35,7 +35,7 @@ public abstract class GraphQueryCommand extends CliCommand {
             return 1;
         }
         try {
-            types = SkillCatalog.bundled().graphTypes();
+            types = MigrationParsers.catalogForAvailablePacks().graphTypes();
             ProjectGraph graph;
             try {
                 graph = GraphSerializer.read(graphFile, types);

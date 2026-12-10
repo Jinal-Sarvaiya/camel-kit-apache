@@ -1,0 +1,41 @@
+id: biztalk
+schema: 1
+guides:
+  - guides/biztalk-phase1.md
+  - guides/biztalk-phase2.md
+  - guides/biztalk-component-mapping.md
+  - guides/biztalk-expression-mapping.md
+  - guides/biztalk-map-conversion.md
+  - guides/biztalk-pipeline-mapping.md
+migrationPhases:
+  - step: C1
+    guide: guides/biztalk-phase1.md
+    sharedGuide: guides/biztalk-component-mapping.md
+    tokens: "3.5K"
+    when: BizTalk detected
+  - step: C2
+    guide: guides/biztalk-phase2.md
+    sharedGuide: guides/biztalk-map-conversion.md
+    tokens: "4K"
+    when: BizTalk detected
+  - step: C2
+    guide: guides/biztalk-phase2.md
+    sharedGuide: guides/biztalk-expression-mapping.md
+    tokens: "1.5K"
+    when: BizTalk detected
+  - step: C2
+    guide: guides/biztalk-phase2.md
+    sharedGuide: guides/biztalk-pipeline-mapping.md
+    tokens: "1.5K"
+    when: BizTalk detected
+add:
+  provider/biztalk-parser:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.parser.MigrationParser
+      implementation: org.apache.camel.kit.graph.parser.BizTalkParser
+  provider/biztalk:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.model.GraphTypeAdapter
+      implementation: org.apache.camel.kit.graph.adapter.biztalk.BizTalkGraphAdapter

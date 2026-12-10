@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Migration initialization now detects the source family and owning application directory, saves that selection,
+  and reuses the scoped source for later graph generation.
+
 - Maven releases now build from the signed RC tag’s source archive. The release manager signs on trusted hardware
   and stages the source and Apache Nexus repository for a Camel PMC vote before publication (#125).
   Nightly Maven snapshots publish to Apache Nexus. The development launcher and Knowledge runner resolve snapshots there.

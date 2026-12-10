@@ -1,7 +1,5 @@
 package org.apache.camel.kit.graph.parser;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -13,8 +11,8 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.camel.kit.graph.ProjectGraph;
+import org.apache.camel.kit.graph.parser.protocol.canary.Handler;
 
-import com.sun.net.httpserver.HttpServer;
 import de.thetaphi.forbiddenapis.SuppressForbidden;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
@@ -286,32 +284,26 @@ class ParserSourceReadingContractTest {
         }
     }
 
-    // The public jdk.httpserver module supplies a loopback-only network observer on the supported JDKs.
-    @SuppressForbidden
     private static final class NetworkCanary implements AutoCloseable {
-        private final AtomicInteger requests = new AtomicInteger();
-        private final HttpServer server;
+        private final AtomicInteger requests = Handler.requests();
 
-        NetworkCanary() throws IOException {
-            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/", exchange -> {
-                requests.incrementAndGet();
-                byte[] body = "entity-body".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(200, body.length);
-                try (var output = exchange.getResponseBody()) {
-                    output.write(body);
-                }
-            });
-            server.start();
+        NetworkCanary() {
+            String packagePrefix = "org.apache.camel.kit.graph.parser.protocol";
+            String configured = System.getProperty("java.protocol.handler.pkgs", "");
+            if (!java.util.Arrays.asList(configured.split("\\|", -1)).contains(packagePrefix)) {
+                System.setProperty("java.protocol.handler.pkgs",
+                        configured.isBlank() ? packagePrefix : configured + "|" + packagePrefix);
+            }
+            requests.set(0);
         }
 
         URI uri() {
-            return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/canary");
+            return URI.create("canary://entity/canary");
         }
 
         @Override
         public void close() {
-            server.stop(0);
+            // The custom protocol handler stays registered for the lifetime of this test JVM.
         }
     }
 

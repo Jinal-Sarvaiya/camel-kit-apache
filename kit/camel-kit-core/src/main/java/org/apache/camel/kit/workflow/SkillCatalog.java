@@ -5,8 +5,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -30,15 +32,17 @@ public final class SkillCatalog {
     static final String MANIFEST = "catalog.json";
     static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
     private static SkillCatalog bundled;
+    private static final Map<List<String>, SkillCatalog> COMPOSED = new HashMap<>();
 
     public record Provider(String service, String implementation) {
     }
 
     public record Binding(String pack, int contract, List<String> requires, String path, Provider provider,
             @JsonInclude(JsonInclude.Include.NON_NULL) WorkflowHook hook,
-            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> handles) {
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> handles,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String replacesPack) {
         public Binding(String pack, int contract, List<String> requires, String path, Provider provider) {
-            this(pack, contract, requires, path, provider, null, List.of());
+            this(pack, contract, requires, path, provider, null, List.of(), null);
         }
 
         <T> T instantiate(String id, Class<T> service) throws IOException {
@@ -212,6 +216,37 @@ public final class SkillCatalog {
         return bundled;
     }
 
+    static List<URL> distributionCatalogs() throws IOException {
+        return distributionCatalogs(SkillCatalog.class.getClassLoader());
+    }
+
+    static List<URL> distributionCatalogs(ClassLoader loader) throws IOException {
+        return Collections.list(loader.getResources(DISTRIBUTION));
+    }
+
+    static List<URL> defaultCatalogs(ClassLoader loader) throws IOException {
+        return Collections.list(loader.getResources(DEFAULT));
+    }
+
+    /** Assemble a runtime catalog for the packs selected by a migration workflow. */
+    public static synchronized SkillCatalog forPacks(Collection<String> packs) throws IOException {
+        List<String> selected = List.copyOf(packs);
+        SkillCatalog cached = COMPOSED.get(selected);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            byte[] archive = SkillPackCompiler.compile(SkillCatalog.class.getClassLoader(), selected);
+            SkillCatalog catalog = load(new ByteArrayInputStream(archive));
+            COMPOSED.put(selected, catalog);
+            return catalog;
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("Cannot assemble selected migration pack catalog: " + e.getMessage(), e);
+        }
+    }
+
     static SkillCatalog load(ClassLoader loader) throws IOException {
         List<URL> urls = Collections.list(loader.getResources(DISTRIBUTION));
         if (urls.isEmpty()) {
@@ -220,7 +255,11 @@ public final class SkillCatalog {
         if (urls.size() != 1) {
             throw new IOException("Expected one assembled Camel Kit skill catalog, found " + urls);
         }
-        try (var archive = Sha256.stream(urls.getFirst().openStream());
+        return load(urls.getFirst().openStream());
+    }
+
+    private static SkillCatalog load(InputStream input) throws IOException {
+        try (var archive = Sha256.stream(input);
              var stream = new ZipInputStream(archive)) {
             Manifest manifest = null;
             Map<String, byte[]> files = new TreeMap<>();
@@ -234,7 +273,7 @@ public final class SkillCatalog {
                 }
             }
             if (manifest == null) {
-                throw new IOException("Missing " + MANIFEST + " in " + urls);
+                throw new IOException("Missing " + MANIFEST + " in skill catalog archive");
             }
             return new SkillCatalog(
                     manifest, files, Sha256.finish(archive));

@@ -2,6 +2,7 @@ package org.apache.camel.kit.workflow;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.StringWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -17,6 +18,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -24,6 +27,8 @@ import java.util.zip.ZipOutputStream;
 import javax.tools.ToolProvider;
 
 import org.apache.camel.kit.CamelKitMain;
+import org.apache.camel.kit.CommandRunner;
+import org.apache.camel.kit.command.graph.GraphGenerateCommand;
 import org.apache.camel.kit.config.AgentRegistry;
 import org.apache.camel.kit.doc.FrontmatterHandler;
 import org.apache.camel.kit.graph.GraphSerializer;
@@ -102,12 +107,24 @@ class SkillPackCompilerTest {
             String owner = tasks.contains(skill.name()) ? "developer-tasks" : "core";
             assertEquals(owner, bindings.get("skill/" + skill.name()).pack(), skill.name());
             for (String file : catalog.paths()) {
-                if (file.startsWith(skill.name() + "/guides/")) {
+                if (!"camel-migrate".equals(skill.name()) && file.startsWith(skill.name() + "/guides/")) {
                     assertEquals(owner, bindings.get("resource/" + file).pack(), file);
+                }
+                if ("camel-migrate".equals(skill.name()) && file.startsWith(skill.name() + "/guides/")) {
+                    String guidePack = bindings.get("resource/" + file).pack();
+                    if (Set.of(
+                            "camel-migrate/guides/migration-analysis.md",
+                            "camel-migrate/guides/migration-runbook.md",
+                            "camel-migrate/guides/source-retirement-audit.md").contains(file)) {
+                        assertEquals("core", guidePack, file);
+                    } else {
+                        assertTrue(Set.of("mule", "biztalk", "camel-upgrade", "fuse").contains(guidePack), file);
+                    }
                 }
             }
         }
-        assertEquals(List.of("core", "developer-tasks"), catalog.manifest().packs());
+        assertEquals(Set.of("core", "developer-tasks", "mule", "biztalk", "camel-upgrade", "fuse"),
+                Set.copyOf(catalog.manifest().packs()));
         assertArrayEquals(SkillPackCompiler.compile(getClass().getClassLoader(), List.of()),
                 SkillPackCompiler.compile(getClass().getClassLoader(), List.of("developer-tasks")));
         assertTrue(bindings.get("skill/camel-citrus").requires().contains("skill/camel-test"));
@@ -229,7 +246,12 @@ class SkillPackCompilerTest {
             if (!path.endsWith(".md")) {
                 continue;
             }
-            String text = Files.readString(sources.resolve(path));
+            Path source = sources.resolve(path);
+            if (!Files.exists(source)) {
+                // A pack's own guides are compiled from that pack's artifact, not from core's tree.
+                continue;
+            }
+            String text = Files.readString(source);
             String owner = path.substring(0, path.indexOf('/') + 1);
             for (String guide : catalog.paths()) {
                 if (guide.contains("/guides/") && !guide.startsWith(owner) && text.contains(guide)) {
@@ -488,11 +510,18 @@ class SkillPackCompilerTest {
     }
 
     private Path distribution(Path pack, String id) throws Exception {
+        return distribution(pack, id, List.of());
+    }
+
+    private Path distribution(Path pack, String id, List<String> selected) throws Exception {
         Path distribution = temp.resolve("dist-" + id);
         Path archive = distribution.resolve(SkillCatalog.DISTRIBUTION);
         Files.createDirectories(archive.getParent());
         try (var loader = loader(pack)) {
-            Files.write(archive, SkillPackCompiler.compile(loader, List.of(id)));
+            var packs = new ArrayList<String>();
+            packs.add(id);
+            packs.addAll(selected);
+            Files.write(archive, SkillPackCompiler.compile(loader, packs));
         }
         return distribution;
     }
@@ -1082,6 +1111,301 @@ class SkillPackCompilerTest {
     }
 
     @Test
+    void packShipsItsOwnGuideFromItsOwnArtifact() throws Exception {
+        Path pack = pack("orders", """
+                guides: [guides/orders-phase1.md]
+                migrationPhases:
+                  - step: O1
+                    guide: guides/orders-phase1.md
+                    tokens: "1K"
+                    when: Orders detected
+                """);
+        Path guide = pack.resolve("skills/camel-migrate/guides/orders-phase1.md");
+        Files.createDirectories(guide.getParent());
+        Files.writeString(guide, "Orders phase one.");
+        try (var loader = loader(pack)) {
+            var catalog = catalogOf(SkillPackCompiler.compile(loader, List.of("orders")));
+            assertEquals("orders", catalog.manifest().contributions()
+                    .get("resource/camel-migrate/guides/orders-phase1.md").pack());
+            assertEquals("Orders phase one.", content(catalog, "camel-migrate/guides/orders-phase1.md"));
+            assertTrue(content(catalog, "camel-migrate/SKILL.md")
+                    .contains("| O1 | guides/orders-phase1.md | — | 1K | Orders detected |"));
+            String dispatch = content(catalog, "camel-migrate/SKILL.md");
+            assertTrue(dispatch.contains("| R1 | guides/migration-analysis.md | guides/source-retirement-audit.md |"));
+            assertTrue(dispatch.contains("| R2 | guides/migration-runbook.md | — |"));
+        }
+    }
+
+    @Test
+    void migrationPhaseRequiresItsSharedGuideToBeInstalled() throws Exception {
+        Path pack = pack("orders", """
+                guides: [guides/orders-phase1.md]
+                migrationPhases:
+                  - step: O1
+                    guide: guides/orders-phase1.md
+                    sharedGuide: guides/orders-mapping.md
+                """);
+        Path guide = pack.resolve("skills/camel-migrate/guides/orders-phase1.md");
+        Files.createDirectories(guide.getParent());
+        Files.writeString(guide, "Orders phase one.");
+        try (var loader = loader(pack)) {
+            IOException failure = assertThrows(IOException.class,
+                    () -> SkillPackCompiler.compile(loader, List.of("orders")));
+            assertTrue(failure.getMessage().contains("shared guide that is not installed"), failure::getMessage);
+            assertTrue(failure.getMessage().contains("guides/orders-mapping.md"), failure::getMessage);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"R1", "R2"})
+    void migrationPacksCannotReplaceSharedReviewDispatchRows(String reservedStep) throws Exception {
+        Path pack = pack("orders", """
+                guides: [guides/orders-phase1.md]
+                migrationPhases:
+                  - step: RESERVED_STEP
+                    guide: guides/orders-phase1.md
+                """.replace("RESERVED_STEP", reservedStep));
+        Path guide = pack.resolve("skills/camel-migrate/guides/orders-phase1.md");
+        Files.createDirectories(guide.getParent());
+        Files.writeString(guide, "Orders phase one.");
+        try (var loader = loader(pack)) {
+            IOException failure = assertThrows(IOException.class,
+                    () -> SkillPackCompiler.compile(loader, List.of("orders")));
+            assertTrue(failure.getMessage().contains("invalid migration phase declaration"), failure::getMessage);
+        }
+    }
+
+    @Test
+    void selectedPackBytesWinOverTheSharedCoreTreeCopy() throws Exception {
+        Path pack = pack("orders", "guides: [guides/fuse-phase2.md]");
+        Path guide = pack.resolve("skills/camel-migrate/guides/fuse-phase2.md");
+        Files.createDirectories(guide.getParent());
+        Files.writeString(guide, "The selected pack owns these exact bytes.");
+        try (var loader = loader(pack)) {
+            var catalog = catalogOf(SkillPackCompiler.compile(loader, List.of("orders")));
+            assertEquals("The selected pack owns these exact bytes.",
+                    content(catalog, "camel-migrate/guides/fuse-phase2.md"));
+            assertEquals("orders", catalog.manifest().contributions()
+                    .get("resource/camel-migrate/guides/fuse-phase2.md").pack());
+        }
+    }
+
+    @Test
+    void biztalkOnlyDistributionDropsMuleAndFuseDispatchRows() throws Exception {
+        byte[] archive = SkillPackCompiler.compile(
+                SkillPackCompilerTest.class.getClassLoader(), List.of("developer-tasks", "biztalk"));
+        var catalog = catalogOf(archive);
+        String skill = content(catalog, "camel-migrate/SKILL.md");
+        assertTrue(skill.contains("| C1 | guides/biztalk-phase1.md"));
+        assertFalse(skill.contains("migration-mule-graph-analysis.md"), "no Mule graph guide row");
+        assertFalse(skill.contains("| **MuleSoft Mule** |"), "no Mule vendor row");
+        assertFalse(skill.contains("| **JBoss Fuse 6.x/7.x** |"), "no Fuse vendor row");
+        assertFalse(skill.contains("fuse-phase1.md"), "no Fuse dispatch row");
+        assertFalse(catalog.paths().contains("camel-migrate/guides/fuse-phase2.md"));
+    }
+
+    @Test
+    void fuseOnlyDistributionShipsDirectModeContract() throws Exception {
+        byte[] archive = SkillPackCompiler.compile(
+                SkillPackCompilerTest.class.getClassLoader(), List.of("developer-tasks", "fuse"));
+        var catalog = catalogOf(archive);
+        String fusePhase2 = content(catalog, "camel-migrate/guides/fuse-phase2.md");
+        assertTrue(fusePhase2.contains("Direct Mode — Implementation Only"));
+        assertTrue(fusePhase2.contains("Inspect legacy source files only inside the selected Fuse source directory"),
+                "Direct mode must retain the selected Fuse source read boundary");
+        assertTrue(
+                fusePhase2.contains(
+                        "the approved target project directory and the output-path allowlist from `camel-migrate`"),
+                "Direct mode writes must follow the parent's validated output paths");
+        assertTrue(fusePhase2.contains("generate the corresponding Camel 4 YAML route file"),
+                "Direct mode must implement routes, not stop after design");
+        assertTrue(fusePhase2.contains("Never modify or overwrite an existing legacy source artifact"),
+                "The legacy Fuse source must remain protected during implementation");
+        assertTrue(fusePhase2.contains("For an in-place migration those paths may be"),
+                "The approved output package may share a root with an in-place source");
+        String fusePhase1 = content(catalog, "camel-migrate/guides/fuse-phase1.md");
+        assertTrue(fusePhase1.contains("these may be under the same workspace root"));
+        assertTrue(fusePhase1.replaceAll("\\s+", " ")
+                .contains("If an approved output path collides with an existing source artifact"));
+        String skill = content(catalog, "camel-migrate/SKILL.md");
+        assertTrue(skill.contains("| F2 | guides/fuse-phase2.md"));
+        assertTrue(skill.contains("| **JBoss Fuse 6.x/7.x** |"));
+        assertFalse(skill.contains("| **MuleSoft Mule** |"));
+        assertFalse(skill.contains("biztalk-phase1.md"));
+    }
+
+    @Test
+    void availablePacksHonorTheBuildSelectionMarkerBesideDefaultCatalog() throws Exception {
+        Path packaged = temp.resolve("biztalk-only-plugin.jar");
+        byte[] catalog = SkillPackCompiler.compile(
+                SkillPackCompilerTest.class.getClassLoader(), List.of("developer-tasks", "biztalk"));
+        try (var jar = new JarOutputStream(Files.newOutputStream(packaged))) {
+            jar.putNextEntry(new JarEntry(SkillCatalog.DEFAULT));
+            jar.write(catalog);
+            jar.closeEntry();
+            jar.putNextEntry(new JarEntry("META-INF/camel-kit/selected-packs.txt"));
+            jar.write("developer-tasks,biztalk".getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        }
+
+        try (var runtime = new URLClassLoader(
+                new URL[]{packaged.toUri().toURL()},
+                SkillPackCompilerTest.class.getClassLoader()) {
+            @Override
+            public java.util.Enumeration<URL> getResources(String name) throws IOException {
+                if (name.equals(SkillCatalog.DEFAULT) || name.equals(SkillCatalog.DISTRIBUTION)
+                        || name.equals("META-INF/camel-kit/selected-packs.txt")) {
+                    return findResources(name);
+                }
+                return super.getResources(name);
+            }
+        }) {
+            SkillCatalog selected = MigrationParsers.catalogForAvailablePacks(runtime);
+            Set<String> packIds = MigrationParsers.availablePackIds(selected);
+            assertTrue(packIds.contains("biztalk"), packIds.toString());
+            assertFalse(packIds.contains("mule"), packIds.toString());
+            assertThrows(IOException.class, () -> MigrationParsers.newGraphBuilder(selected, "mule-dataweave"));
+            assertFalse(selected.paths().contains("camel-migrate/guides/mulesoft-phase1.md"));
+            assertEquals("biztalk", selected.manifest().contributions()
+                    .get("resource/camel-migrate/guides/biztalk-phase1.md").pack());
+            String migrateSkill = content(selected, "camel-migrate/SKILL.md");
+            assertTrue(migrateSkill.contains("| C1 | guides/biztalk-phase1.md"));
+            assertFalse(migrateSkill.contains("| A1 | guides/mulesoft-phase1.md"));
+
+            Path project = Files.createDirectory(temp.resolve("catalog-exclusion-cli-project"));
+            Files.writeString(project.resolve("order.dwl"),
+                    "%dw 2.0\n%output application/json\n---\n{ id: payload.id }\n");
+            StringWriter cliError = new StringWriter();
+            CommandRunner cli = new CommandRunner(
+                    new GraphGenerateCommand(
+                            () -> MigrationParsers.catalogForAvailablePacks(runtime)));
+            cli.setErr(new java.io.PrintWriter(cliError));
+            assertEquals(1, cli.execute("--project-dir", project.toString(), "--source-platform", "mule",
+                    "--require-parser", "mule-dataweave"));
+            assertTrue(cliError.toString().contains("unavailable in this distribution"), cliError.toString());
+            assertFalse(Files.exists(project.resolve(".camel-kit/project-graph.json")),
+                    "The public CLI must not reactivate a parser omitted from the packaged catalog");
+        }
+    }
+
+    @Test
+    void emptyBuildTimePackSelectionDoesNotReactivateClasspathProviders() throws Exception {
+        Path packaged = temp.resolve("no-migration-packs-plugin.jar");
+        byte[] catalog = SkillPackCompiler.compile(SkillPackCompilerTest.class.getClassLoader(), List.of());
+        try (var jar = new JarOutputStream(Files.newOutputStream(packaged))) {
+            jar.putNextEntry(new JarEntry(SkillCatalog.DEFAULT));
+            jar.write(catalog);
+            jar.closeEntry();
+            jar.putNextEntry(new JarEntry("META-INF/camel-kit/selected-packs.txt"));
+            jar.closeEntry();
+        }
+
+        try (var runtime = new URLClassLoader(
+                new URL[]{packaged.toUri().toURL()},
+                SkillPackCompilerTest.class.getClassLoader()) {
+            @Override
+            public java.util.Enumeration<URL> getResources(String name) throws IOException {
+                if (name.equals(SkillCatalog.DEFAULT) || name.equals(SkillCatalog.DISTRIBUTION)
+                        || name.equals("META-INF/camel-kit/selected-packs.txt")) {
+                    return findResources(name);
+                }
+                return super.getResources(name);
+            }
+        }) {
+            SkillCatalog selected = MigrationParsers.catalogForAvailablePacks(runtime);
+            assertFalse(MigrationParsers.availablePackIds(selected).contains("mule"));
+            Path project = Files.createDirectory(temp.resolve("zero-pack-cli-project"));
+            Files.writeString(project.resolve("transform.dwl"),
+                    "%dw 2.0\n%output application/json\n---\n{ id: payload.id }\n");
+            StringWriter cliError = new StringWriter();
+            CommandRunner cli = new CommandRunner(
+                    new GraphGenerateCommand(() -> MigrationParsers.catalogForAvailablePacks(runtime)));
+            cli.setErr(new java.io.PrintWriter(cliError));
+            assertEquals(1, cli.execute("--project-dir", project.toString(), "--source-platform", "mule",
+                    "--require-parser", "mule-dataweave"));
+            assertTrue(cliError.toString().contains("unavailable in this distribution"), cliError.toString());
+            assertFalse(Files.exists(project.resolve(".camel-kit/project-graph.json")));
+        }
+    }
+
+    @Test
+    void selectedMuleGraphRetainsAuthorizedReplacementParserBindings() throws Exception {
+        Path overlay = pack("mule-overlay", """
+                requires: [mule]
+                replace:
+                  provider/mule-dataweave:
+                    contract: 1
+                    provider:
+                      service: org.apache.camel.kit.graph.parser.MigrationParser
+                      implementation: org.apache.camel.kit.graph.parser.DataWeaveParser
+                """);
+        Path dist = Files.createDirectory(temp.resolve("mule-overlay-dist"));
+        Path archive = dist.resolve(SkillCatalog.DISTRIBUTION);
+        Files.createDirectories(archive.getParent());
+        try (var packLoader = loader(overlay)) {
+            Files.write(archive, SkillPackCompiler.compile(
+                    packLoader, List.of("mule", "mule-overlay")));
+        }
+
+        Path project = Files.createDirectory(temp.resolve("mule-replacement-project"));
+        Files.writeString(project.resolve("order.xml"),
+                """
+                        <mule xmlns="http://www.mulesoft.org/schema/mule/core" xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core">
+                          <flow name="orders"><ee:transform><ee:set-payload resource="classpath:transform.dwl"/></ee:transform></flow>
+                        </mule>
+                        """);
+        Files.writeString(project.resolve("transform.dwl"),
+                "%dw 2.0\n%input application/java\n%output application/json\n---\n{ id: payload.id }\n");
+
+        try (var runtime = loader(dist)) {
+            SkillCatalog catalog = SkillCatalog.load(runtime);
+            var replacement = catalog.manifest().contributions().get("provider/mule-dataweave");
+            assertEquals("mule-overlay", replacement.pack());
+            var result = MigrationParsers.newGraphBuilder(catalog, null, "mule").buildWithDiagnostics(project);
+            assertTrue(result.successful(), result.failureSummary());
+            assertTrue(result.graph().hasNode("mule-flow:orders"));
+            assertTrue(result.graph().hasNode("dataweave:transform.dwl"),
+                    "A distribution-authorized Mule parser replacement must stay active in Mule scope");
+        }
+    }
+
+    @Test
+    void selectedMuleGraphDoesNotActivateAnIndependentMulePrefixedParser() throws Exception {
+        Path reporting = pack("mule-reporting", """
+                add:
+                  provider/mule-reporting:
+                    contract: 1
+                    provider:
+                      service: org.apache.camel.kit.graph.parser.MigrationParser
+                      implementation: org.apache.camel.kit.graph.parser.BizTalkParser
+                """);
+        Path dist = Files.createDirectory(temp.resolve("mule-reporting-dist"));
+        Path archive = dist.resolve(SkillCatalog.DISTRIBUTION);
+        Files.createDirectories(archive.getParent());
+        try (var packLoader = loader(reporting)) {
+            Files.write(archive, SkillPackCompiler.compile(packLoader, List.of("mule", "mule-reporting")));
+        }
+
+        Path project = Files.createDirectory(temp.resolve("mule-reporting-project"));
+        Files.writeString(project.resolve("order.xml"),
+                "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='orders'/></mule>");
+        Files.copy(Path.of("../camel-kit-graph/src/test/resources/testdata/biztalk/SimpleOrchestration.odx"),
+                project.resolve("orders.odx"));
+
+        try (var runtime = loader(dist)) {
+            SkillCatalog catalog = SkillCatalog.load(runtime);
+            var independent = catalog.manifest().contributions().get("provider/mule-reporting");
+            assertEquals("mule-reporting", independent.pack());
+            assertNull(independent.replacesPack());
+            var result = MigrationParsers.newGraphBuilder(catalog, null, "mule").buildWithDiagnostics(project);
+            assertTrue(result.successful(), result.failureSummary());
+            assertTrue(result.graph().hasNode("mule-flow:orders"));
+            assertFalse(result.graph().hasNode("biztalk-orch:MyApp.Orchestrations.OrderProcessOrchestration"),
+                    "A pack name prefix must not be mistaken for an authorized parser replacement");
+        }
+    }
+
+    @Test
     @Tag("cli-compat")
     void migrationPackParsesAlongsideMuleAndReportsUnavailableRuntimeClass() throws Exception {
         Path example = Path.of("../../docs/modules/ROOT/examples/skill-pack/src/main").toRealPath();
@@ -1093,7 +1417,7 @@ class SkillPackCompilerTest {
         Path archive = dist.resolve(SkillCatalog.DISTRIBUTION);
         Files.createDirectories(archive.getParent());
         try (var loader = loader(dist, example.resolve("resources"))) {
-            Files.write(archive, SkillPackCompiler.compile(loader, List.of("legacy-flows")));
+            Files.write(archive, SkillPackCompiler.compile(loader, List.of("legacy-flows", "mule")));
         }
 
         Path workspace = Files.createDirectory(temp.resolve("validation workspace"));
@@ -1143,6 +1467,14 @@ class SkillPackCompilerTest {
         assertEquals("legacy:declared-in", edge.type().name());
         assertEquals("legacy-file:orders.flow", edge.to());
 
+        Path selectedGraph = workspace.resolve("selected-source graph.json");
+        assertCli(0, dist, workspace, "graph", "generate", "--source-platform", "mule", "--require-parser",
+                "legacy-flow", "--project-dir", project.toString(), "--output", selectedGraph.toString());
+        var selectedResult = GraphSerializer.read(selectedGraph);
+        assertTrue(selectedResult.hasNode("mule-flow:orders"));
+        assertTrue(selectedResult.hasNode("legacy-flow:orders.flow"),
+                "A required parser from another selected pack must remain active inside the chosen scope");
+
         // The default distribution has neither the example catalog entry nor its implementation.
         Path plain = Files.createDirectory(temp.resolve("plain"));
         assertTrue(assertCli(1, plain, workspace, analysis).contains("analysis unavailable for provider/legacy"));
@@ -1178,7 +1510,8 @@ class SkillPackCompilerTest {
     @Test
     void excludedParserIsAbsentEvenWhenItsClassIsPackaged() throws Exception {
         Path dist
-                = distribution(pack("without-mule", "requires: [core]\nexclude: [provider/mule-xml]"), "without-mule");
+                = distribution(pack("without-mule", "requires: [core, mule]\nexclude: [provider/mule-xml]"),
+                        "without-mule", List.of("mule"));
         Path source = Files.createDirectory(temp.resolve("source"));
         Files.writeString(source.resolve("mule.xml"),
                 "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='orders'/></mule>");
@@ -1238,7 +1571,7 @@ class SkillPackCompilerTest {
                   provider/zz: {contract: 1, provider: {service: %1$s, implementation: %4$s}}
                 """, GraphTypeAdapter.class.getName(), ConflictingAdapter.class.getName(),
                 FailingSummary.class.getName(), FirstSummary.class.getName());
-        Path dist = distribution(pack("custom", descriptor), "custom");
+        Path dist = distribution(pack("custom", descriptor), "custom", List.of("mule"));
         Path project = Files.createDirectory(temp.resolve("mixed-project"));
         Files.writeString(project.resolve("mule.xml"),
                 "<mule xmlns='http://www.mulesoft.org/schema/mule/core'><flow name='orders'/></mule>");
@@ -1252,28 +1585,32 @@ class SkillPackCompilerTest {
                                 <artifactId>camel-quarkus-core</artifactId><version>3.15.0</version></dependency></dependencies></project>
                                 """);
         String init = assertCli(0, dist, project, "init", "--here", "--ai", "claude", "--no-fetch");
-        assertTrue(init.contains("Graph summary unavailable for provider/aaa") && init.contains("from provider/mule"),
-                init);
+        assertTrue(init.contains("Graph summary unavailable for provider/mule")
+                && init.contains("MULE_CALLS_SUBFLOW already maps to aaa:calls from provider/aaa"), init);
         assertTrue(init.contains("Graph summary failed for provider/broken: java.lang.IllegalStateException"), init);
-        assertTrue(init.contains("Custom inventory, MuleSoft Mule (1 flows, 0 sub-flows), Microsoft BizTalk"), init);
+        assertTrue(init.contains("Custom inventory"), init);
         assertFalse(init.contains("Could not build project graph"), init);
         assertTrue(
                 Files.readString(project.resolve(".camel-kit/config.properties")).contains("project.runtime=quarkus"));
+        assertCli(0, dist, project, "graph", "generate");
         assertTrue(SkillCatalog.JSON.readTree(assertCli(0, dist, project, "graph", "stats")).required("available")
                 .booleanValue());
-        assertEquals(1, SkillCatalog.JSON.readTree(assertCli(0, dist, project, "graph", "find", "--type", "MULE_FLOW"))
-                .required("total").intValue());
+        String muleFlows = assertCli(0, dist, project, "graph", "find", "--type", "mule:flow");
+        assertTrue(muleFlows.contains("\"total\":1"), muleFlows);
         assertTrue(assertCli(0, dist, project, "graph", "find", "--type", "EXAMPLE_NODE")
-                .contains("Invalid node type: EXAMPLE_NODE"));
-        assertTrue(assertCli(1, dist, project, "graph", "analyze", "aaa").contains("from provider/mule"));
+                .contains("\"total\":0"));
+        String analysis = assertCli(1, dist, project, "graph", "analyze", "aaa");
+        assertTrue(analysis.contains("Graph summary failed for provider/aaa"), analysis);
         assertEquals("Graph summary failed for provider/broken: java.lang.IllegalStateException",
                 assertCli(1, dist, project, "graph", "analyze", "broken").strip());
         Path legacy = Files.writeString(project.resolve("legacy.json"),
                 "{\"version\":\"1.0\",\"nodes\":{\"flow\":{\"type\":\"MULE_FLOW\"}},\"edges\":[]}");
-        assertEquals(1, SkillCatalog.JSON.readTree(assertCli(0, dist, project, "graph", "find", "--type", "mule:flow",
-                "--graph-file", legacy.toString())).required("total").intValue());
-        assertTrue(assertCli(0, dist, project, "graph", "analyze", "mule", "--graph-file", legacy.toString())
-                .contains("MuleSoft Mule"));
+        String legacyFind = assertCli(0, dist, project, "graph", "find", "--type", "mule:flow",
+                "--graph-file", legacy.toString());
+        assertTrue(legacyFind.contains("Invalid node type: mule:flow"), legacyFind);
+        String unavailable = assertCli(1, dist, project, "graph", "analyze", "mule", "--graph-file",
+                legacy.toString());
+        assertTrue(unavailable.contains("Specialized graph analysis unavailable for provider/mule"), unavailable);
     }
 
     public static class BrokenParser extends MuleXmlFlowParser {
@@ -1311,11 +1648,13 @@ class SkillPackCompilerTest {
                 """, FutureParser.class.getName());
         Path duplicate = pack("other", "add:\n" + provider);
         try (var loader = loader(duplicate)) {
-            var failure = assertThrows(IOException.class, () -> SkillPackCompiler.compile(loader, List.of("other")));
+            var failure = assertThrows(IOException.class,
+                    () -> SkillPackCompiler.compile(loader, List.of("mule", "other")));
             assertTrue(failure.getMessage().contains("provider/mule-xml")
                     && failure.getMessage().contains("conflicts with"), failure::getMessage);
         }
-        Path dist = distribution(pack("future", "requires: [core]\nreplace:\n" + provider), "future");
+        Path dist = distribution(pack("future", "requires: [core, mule]\nreplace:\n" + provider), "future",
+                List.of("mule"));
         String output = assertCli(1, dist, temp, "graph", "generate", "--require-parser", "mule-xml");
         assertTrue(output.contains("provider/mule-xml requires API 2, supported: 1"), output);
         assertFalse(Files.exists(temp.resolve(".camel-kit/project-graph.json")));
@@ -1584,6 +1923,16 @@ class SkillPackCompilerTest {
         return new URLClassLoader(urls.toArray(URL[]::new), SkillPackCompilerTest.class.getClassLoader());
     }
 
+    private SkillCatalog catalogOf(byte[] archive) throws IOException {
+        Path root = Files.createTempDirectory(temp, "catalog");
+        Path out = root.resolve(SkillCatalog.DISTRIBUTION);
+        Files.createDirectories(out.getParent());
+        Files.write(out, archive);
+        try (var loader = new URLClassLoader(new URL[]{root.toUri().toURL()}, null)) {
+            return SkillCatalog.load(loader);
+        }
+    }
+
     private static String content(SkillCatalog catalog, String file) throws IOException {
         return new String(catalog.open(file).readAllBytes(), StandardCharsets.UTF_8);
     }
@@ -1601,6 +1950,8 @@ class SkillPackCompilerTest {
         command.addAll(List.of(args));
         // Catalog tests exercise init and Doctor without invoking external Camel or JBang installations.
         ProcessBuilder builder = new ProcessBuilder(command).directory(cwd.toFile()).redirectErrorStream(true);
+        // Keep JVM test instrumentation out of the launched CLI's stdout/stderr contract.
+        builder.environment().remove("JAVA_TOOL_OPTIONS");
         Path cli = Path.of("src/test/fixtures/cli").toAbsolutePath();
         builder.environment().put("PATH", cli + File.pathSeparator + Path.of(System.getProperty("java.home"), "bin"));
         Process process = builder.start();

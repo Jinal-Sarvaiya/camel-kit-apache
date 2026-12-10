@@ -1495,7 +1495,7 @@ public class DoctorService {
 
         GraphBuilder builder;
         try {
-            builder = MigrationParsers.newGraphBuilder();
+            builder = MigrationParsers.newGraphBuilder(MigrationParsers.catalogForAvailablePacks(), null);
         } catch (IOException | RuntimeException e) {
             findings.add(DoctorFinding.fail("graph", relativize(root, graphFile),
                     "Cannot load graph parsers from the Camel Kit distribution: " + e.getMessage(),

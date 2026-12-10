@@ -38,8 +38,7 @@ class GraphParameterizedCommandsTest {
 
     @ParameterizedTest
     @CsvSource({
-            "mule, MULE_FLOW, mule:flow, MULE_CALLS_SUBFLOW, mule:calls-subflow",
-            "biztalk, BIZTALK_ORCHESTRATION, biztalk:orchestration, BIZTALK_USES_MAP, biztalk:uses-map"
+            "mule, MULE_FLOW, mule:flow, MULE_CALLS_SUBFLOW, mule:calls-subflow"
     })
     void legacyGraphAndFiltersUseTheBundledAdapter(
             String adapter, String oldNode, String nodeType,

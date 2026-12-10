@@ -12,11 +12,13 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -137,16 +139,166 @@ public final class SkillPackCompiler {
             for (String key : requires) {
                 SkillPack.requireContribution(d, key, entries, packs);
             }
+            Declaration original = definitions.get(d.key());
+            String replacesPack = original != null && !original.pack().equals(d.pack()) ? original.pack() : null;
             bindings.put(d.key(),
                     new SkillCatalog.Binding(
                             d.pack(), d.entry().contract(), requires, path, d.entry().provider(), d.entry().hook(),
-                            d.entry().handles()));
+                            d.entry().handles(), replacesPack));
         }
         WorkflowManifest effective = composeWorkflow(workflow, entries, definitions, steps);
         protocolPositions.forEach((point, position) -> steps.get(point).add(position, WorkflowHook.PROTOCOL));
         bindSteps(stageSkills, files, steps, entries);
+        filterMigrationGuideManifest(files, packs.keySet());
         var manifest = new SkillCatalog.Manifest(1, List.copyOf(packs.keySet()), effective, bindings);
         return archive(new SkillCatalog(manifest, files, null));
+    }
+
+    /**
+     * Graph-analysis guides live in the shared brainstorm skill, so their family cannot be read from the declaring
+     * pack. A dispatch row that loads one is kept only when a family that can use it is selected.
+     */
+    private static final Map<String, Set<String>> GRAPH_GUIDE_FAMILIES = Map.of(
+            "camel-brainstorm/guides/migration-mule-graph-analysis.md", Set.of("mule"),
+            "camel-brainstorm/guides/migration-biztalk-graph-analysis.md", Set.of("biztalk"),
+            "camel-brainstorm/guides/migration-graph-analysis.md", Set.of("camel-upgrade", "fuse"));
+    /** Vendor rows of the "Supported Vendors" table, keyed by their bold label. */
+    private static final Map<String, String> VENDOR_FAMILIES = Map.of(
+            "MuleSoft Mule", "mule",
+            "Apache Camel 2.x/3.x", "camel-upgrade",
+            "Microsoft BizTalk", "biztalk",
+            "JBoss Fuse 6.x/7.x", "fuse");
+    private static final List<String> DISPATCH_TABLE_HEADERS = List.of(
+            "| Step | Guide | Shared Guide |", "| Node type in stats |", "| Vendor | Key Signals |");
+
+    private void filterMigrationGuideManifest(Map<String, byte[]> files, Set<String> selectedPacks) throws IOException {
+        String skillPath = "camel-migrate/SKILL.md";
+        byte[] source = files.get(skillPath);
+        if (source == null) {
+            return;
+        }
+        String text = new String(source, StandardCharsets.UTF_8);
+        String[] lines = text.split("\\R", -1);
+        StringBuilder filtered = new StringBuilder(text.length());
+        boolean inDispatchTable = false;
+        boolean migrationDispatch = false;
+        Set<String> emittedPhases = new HashSet<>();
+        Set<String> phaseSteps = new HashSet<>();
+        List<SkillPack.MigrationPhase> phases = new ArrayList<>();
+        try {
+            for (SkillPack pack : SkillPack.load(loader, List.copyOf(selectedPacks)).values()) {
+                phases.addAll(pack.migrationPhases());
+                pack.migrationPhases().forEach(phase -> phaseSteps.add(phase.step()));
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot load migration phase declarations", e);
+        }
+        phases.sort(Comparator.comparing(SkillPack.MigrationPhase::step));
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (DISPATCH_TABLE_HEADERS.stream().anyMatch(line::startsWith)) {
+                inDispatchTable = true;
+                migrationDispatch = line.startsWith(DISPATCH_TABLE_HEADERS.getFirst());
+            } else if (inDispatchTable && !line.startsWith("|")) {
+                inDispatchTable = false;
+                migrationDispatch = false;
+            }
+            boolean replacedStaticPhase = migrationDispatch && line.startsWith("|")
+                    && phaseSteps.contains(tableStep(line));
+            String step = migrationDispatch && line.startsWith("|") ? tableStep(line) : "";
+            if (step.matches("R[12]")) {
+                // Pack-declared phase rows sit before the shared review step of the same phase.
+                appendPhaseRows(filtered, phases, step.charAt(1), emittedPhases, files);
+            }
+            if (!replacedStaticPhase && (!inDispatchTable || !line.startsWith("|")
+                    || guideRowAvailable(line, files) && familyRowSelected(line, selectedPacks))) {
+                filtered.append(line);
+                if (i < lines.length - 1) {
+                    filtered.append('\n');
+                }
+            }
+        }
+        files.put(skillPath, filtered.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void appendPhaseRows(
+            StringBuilder out, List<SkillPack.MigrationPhase> phases, char phaseDigit, Set<String> emitted,
+            Map<String, byte[]> files)
+            throws IOException {
+        for (var phase : phases) {
+            if (phase.step().charAt(1) != phaseDigit) {
+                continue;
+            }
+            String shared = phase.sharedGuide() == null || phase.sharedGuide().isBlank() ? "—" : phase.sharedGuide();
+            String row = "| " + phase.step() + " | " + phase.guide() + " | " + shared + " | "
+                         + (phase.tokens() == null ? "" : phase.tokens()) + " | "
+                         + (phase.when() == null ? "" : phase.when()) + " |";
+            if (!emitted.add(row)) {
+                continue;
+            }
+            String guidePath = "camel-migrate/" + phase.guide();
+            if (!files.containsKey(guidePath)) {
+                throw new IOException("Pack phase dispatch references a guide that is not installed: " + row);
+            }
+            if (phase.sharedGuide() != null && !phase.sharedGuide().isBlank()) {
+                String sharedGuidePath = dispatchResourcePath(phase.sharedGuide());
+                if (!files.containsKey(sharedGuidePath)) {
+                    throw new IOException(
+                            "Pack phase dispatch references a shared guide that is not installed: "
+                                          + phase.sharedGuide() + " (" + row + ")");
+                }
+            }
+            out.append(row).append('\n');
+        }
+    }
+
+    private static String dispatchResourcePath(String guide) throws IOException {
+        if (!SkillCatalog.safePath(guide)) {
+            throw new IOException("Invalid shared migration guide path: " + guide);
+        }
+        if (guide.startsWith("guides/")) {
+            return "camel-migrate/" + guide;
+        }
+        if (guide.startsWith("shared/")) {
+            return guide;
+        }
+        if (guide.startsWith("camel-migrate/") || guide.startsWith("camel-brainstorm/")) {
+            return guide;
+        }
+        throw new IOException("Invalid shared migration guide path: " + guide);
+    }
+
+    private static String tableStep(String line) {
+        String[] columns = line.split("\\|", -1);
+        return columns.length > 1 ? columns[1].strip() : "";
+    }
+
+    private static boolean familyRowSelected(String line, Set<String> selectedPacks) {
+        Matcher references = GUIDE_REFERENCE.matcher(line);
+        while (references.find()) {
+            Set<String> families = GRAPH_GUIDE_FAMILIES.get(references.group(1));
+            if (families != null && families.stream().noneMatch(selectedPacks::contains)) {
+                return false;
+            }
+        }
+        for (var vendor : VENDOR_FAMILIES.entrySet()) {
+            if (line.startsWith("| **" + vendor.getKey() + "**") && !selectedPacks.contains(vendor.getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean guideRowAvailable(String line, Map<String, byte[]> files) {
+        Matcher references = GUIDE_REFERENCE.matcher(line);
+        while (references.find()) {
+            String reference = references.group(1);
+            String path = reference.startsWith("guides/") ? "camel-migrate/" + reference : reference;
+            if (!files.containsKey(path)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private List<String> requirements(Declaration declaration, String path, Map<String, Declaration> definitions) {
@@ -237,6 +389,8 @@ public final class SkillPackCompiler {
         Map<String, WorkflowSkill> classified = new TreeMap<>();
         workflow.skills().forEach(skill -> classified.put(skill.name(), skill));
         Map<Path, List<SkillPack>> modules = new LinkedHashMap<>();
+        Map<String, String> guideOwners = guideOwners(packs);
+        validateMigrationPhases(packs, guideOwners);
         for (SkillPack pack : packs.values()) {
             URL descriptor = SkillPack.uniqueResource(loader, SkillPack.directory(pack.id()) + "pack.yaml");
             Path module = descriptor.openConnection() instanceof JarURLConnection jar
@@ -247,11 +401,16 @@ public final class SkillPackCompiler {
         for (var module : modules.entrySet()) {
             Path path = module.getKey();
             if (Files.isDirectory(path)) {
-                readModuleSkills(path.resolve("skills"), module.getValue(), classified);
+                readModuleSkills(path.resolve("skills"), module.getValue(), classified, guideOwners);
             } else {
                 try (var fs = FileSystems.newFileSystem(path)) {
-                    readModuleSkills(fs.getPath("/skills"), module.getValue(), classified);
+                    readModuleSkills(fs.getPath("/skills"), module.getValue(), classified, guideOwners);
                 }
+            }
+        }
+        for (var guide : guideOwners.entrySet()) {
+            if (!base.containsKey("resource/" + guide.getKey())) {
+                throw new IOException(guide.getValue() + ": missing declared migration guide " + guide.getKey());
             }
         }
         for (String name : classified.keySet()) {
@@ -262,12 +421,57 @@ public final class SkillPackCompiler {
         return workflow;
     }
 
-    private void readModuleSkills(Path root, List<SkillPack> packs, Map<String, WorkflowSkill> classified)
+    private Map<String, String> guideOwners(Map<String, SkillPack> packs) throws IOException {
+        Map<String, String> owners = new TreeMap<>();
+        for (SkillPack pack : packs.values()) {
+            for (String guide : pack.guides()) {
+                if (!guide.startsWith("guides/") || !SkillCatalog.safePath(guide)) {
+                    throw new IOException(pack.id() + ": invalid migration guide path " + guide);
+                }
+                String path = "camel-migrate/" + guide;
+                String previous = owners.putIfAbsent(path, pack.id());
+                if (previous != null) {
+                    throw new IOException(pack.id() + ": guide " + guide + " is already owned by " + previous);
+                }
+            }
+        }
+        return owners;
+    }
+
+    private static void validateMigrationPhases(Map<String, SkillPack> packs, Map<String, String> guideOwners)
+            throws IOException {
+        for (SkillPack pack : packs.values()) {
+            for (var phase : pack.migrationPhases()) {
+                if (phase.step() == null || !phase.step().matches("[A-Z][12]")
+                        || phase.step().matches("R[12]")
+                        || phase.guide() == null || !phase.guide().startsWith("guides/")
+                        || !SkillCatalog.safePath(phase.guide())
+                        || !pack.guides().contains(phase.guide())
+                        || !pack.id().equals(guideOwners.get("camel-migrate/" + phase.guide()))) {
+                    throw new IOException(pack.id() + ": invalid migration phase declaration " + phase);
+                }
+                for (String column : List.of(phase.step(), phase.guide(),
+                        phase.sharedGuide() == null ? "" : phase.sharedGuide(),
+                        phase.tokens() == null ? "" : phase.tokens(), phase.when() == null ? "" : phase.when())) {
+                    if (column.contains("|") || column.contains("\n") || column.contains("\r")) {
+                        throw new IOException(pack.id() + ": invalid migration phase table value " + phase);
+                    }
+                }
+            }
+        }
+    }
+
+    private void readModuleSkills(
+            Path root, List<SkillPack> packs, Map<String, WorkflowSkill> classified, Map<String, String> guideOwners)
             throws IOException {
         var selected = new HashSet<String>();
         for (SkillPack pack : packs) {
-            readSkillTrees(root, pack, classified);
+            readSkillTrees(root, pack, classified, guideOwners);
             selected.addAll(pack.skillTrees());
+            // A pack may ship its own guides in its own artifact; the shared camel-migrate entry point stays in core.
+            if (readDeclaredGuides(root, pack)) {
+                selected.add("camel-migrate");
+            }
         }
         if (Files.isDirectory(root)) {
             try (var paths = Files.list(root)) {
@@ -282,7 +486,27 @@ public final class SkillPackCompiler {
         }
     }
 
-    private void readSkillTrees(Path root, SkillPack pack, Map<String, WorkflowSkill> classified) throws IOException {
+    /** Reads the guides a pack declares from the artifact that holds the pack, when that artifact contains them. */
+    private boolean readDeclaredGuides(Path root, SkillPack pack) throws IOException {
+        boolean found = false;
+        for (String guide : pack.guides()) {
+            String path = "camel-migrate/" + guide;
+            Path file = root.resolve(path);
+            if (!Files.isRegularFile(file) || base.containsKey("resource/" + path)) {
+                continue;
+            }
+            var d = new Declaration(
+                    pack.id(), "resource/" + path, new Entry(1, "skills/" + path, null, List.of(), null, List.of()));
+            SkillPack.register(base, d);
+            resources.put(d, Files.readAllBytes(file));
+            found = true;
+        }
+        return found;
+    }
+
+    private void readSkillTrees(
+            Path root, SkillPack pack, Map<String, WorkflowSkill> classified, Map<String, String> guideOwners)
+            throws IOException {
         for (String name : pack.skillTrees()) {
             if (!name.matches(SkillPack.ID)) {
                 throw new IOException(pack.id() + ": invalid skill tree " + name);
@@ -295,11 +519,22 @@ public final class SkillPackCompiler {
                 for (Path file : paths.filter(Files::isRegularFile).sorted().toList()) {
                     String path = root.relativize(file).toString().replace('\\', '/');
                     boolean skill = path.equals(name + "/SKILL.md");
+                    String owner = guideOwners.get(path);
+                    if (path.startsWith("camel-migrate/guides/") && owner == null) {
+                        continue;
+                    }
+                    if (owner != null && !owner.equals(pack.id())) {
+                        continue;
+                    }
                     String key = skill ? "skill/" + name : "resource/" + path;
+                    if (owner != null && base.containsKey(key)) {
+                        continue;
+                    }
                     List<String> requires = skill && classified.containsKey(name)
                             ? classified.get(name).requires() : List.of();
                     var d = new Declaration(
-                            pack.id(), key, new Entry(1, "skills/" + path, null, requires, null, List.of()));
+                            owner == null ? pack.id() : owner,
+                            key, new Entry(1, "skills/" + path, null, requires, null, List.of()));
                     SkillPack.register(base, d);
                     resources.put(d, Files.readAllBytes(file));
                     if (skill && !classified.containsKey(name)) {

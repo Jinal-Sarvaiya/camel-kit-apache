@@ -52,7 +52,7 @@ public class GraphBuilder {
             registerMigrationParser("provider/" + id, parser);
             parsers.add(parser);
         });
-        parsers.addAll(List.of(new DataWeaveParser(), new BizTalkParser(), new YamlRouteParser(), new ConfigParser()));
+        parsers.addAll(List.of(new YamlRouteParser(), new ConfigParser()));
         return parsers;
     }
 
@@ -93,6 +93,21 @@ public class GraphBuilder {
         if (previous != null) {
             throw new IllegalArgumentException(name + " and " + previous.name() + " need separate parser instances");
         }
+    }
+
+    /**
+     * Resolve Maven inheritance against the POMs up to this enclosing directory, not only those under the root being
+     * scanned. A migration scopes the graph to one module, whose inherited properties, dependency management and scopes
+     * are declared above it; without this the same module resolves differently from how Maven reads it in the reactor.
+     * The ancestors contribute resolution context only, so nothing of a sibling enters the graph.
+     *
+     * @param root the enclosing directory the caller already works in, typically the initialized workspace
+     */
+    public GraphBuilder withMavenResolutionRoot(Path root) {
+        if (pomParser instanceof PomParser maven) {
+            maven.withMavenResolutionRoot(root);
+        }
+        return this;
     }
 
     public ProjectGraph build(Path projectRoot) {
@@ -346,7 +361,8 @@ public class GraphBuilder {
         List<String> conflicts = new ArrayList<>();
         for (GraphNode node : run.graph().getNodes().values()) {
             String previous = owners.put(node.id(), provider);
-            if (previous != null && !node.equals(merged.getNode(node.id()))) {
+            GraphNode existing = merged.getNode(node.id());
+            if (previous != null && !node.equals(existing) && !complementaryDataWeave(existing, node)) {
                 conflicts.add("Node " + node.id() + " from " + provider + " replaces the node from " + previous);
             }
         }
@@ -363,10 +379,29 @@ public class GraphBuilder {
                 diagnostic.edgesProduced(), diagnostic.durationMillis());
     }
 
+    private static boolean complementaryDataWeave(GraphNode left, GraphNode right) {
+        if (left == null || !left.id().startsWith("dataweave:") || !left.type().equals(right.type())
+                || !left.type().equals(org.apache.camel.kit.graph.adapter.mule.MuleGraphAdapter.DATAWEAVE_SCRIPT)) {
+            return false;
+        }
+        return left.properties().entrySet().stream()
+                .noneMatch(entry -> right.properties().containsKey(entry.getKey())
+                        && !Objects.equals(entry.getValue(), right.properties().get(entry.getKey())));
+    }
+
     private void mergeDeterministically(ProjectGraph target, ProjectGraph source) {
         source.getNodes().values().stream()
                 .sorted(Comparator.comparing(GraphNode::id))
-                .forEach(target::addNode);
+                .forEach(node -> {
+                    GraphNode existing = target.getNode(node.id());
+                    if (existing != null && complementaryDataWeave(existing, node)) {
+                        Map<String, String> properties = new TreeMap<>(node.properties());
+                        properties.putAll(existing.properties());
+                        target.addNode(new GraphNode(node.id(), node.type(), properties));
+                    } else {
+                        target.addNode(node);
+                    }
+                });
         source.getEdges().stream()
                 .sorted(GraphBuilder::compareEdges)
                 .forEach(target::addEdge);

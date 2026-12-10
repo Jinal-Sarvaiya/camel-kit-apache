@@ -1365,7 +1365,7 @@ class InitCommandTest {
         Files.writeString(workspace.resolve(".mvn/maven.config"), "-B -Dapp.dir=reporting\n");
         Path invocation = workspace.resolve("mvnw-invocation.txt");
         writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), false,
-                "none".equals(reportedVersion) ? null : reportedVersion);
+                "none".equals(reportedVersion) ? null : "Apache Maven " + reportedVersion + " (deadbeef)");
 
         CapturingPrinter printer = new CapturingPrinter();
         InitCommand command = initCommand(workspace, printer);
@@ -1453,10 +1453,11 @@ class InitCommandTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
-    void aConfigurationMavenRefusesSuppliesNoOverride(@TempDir Path tempDir) throws Exception {
-        // --define immediately before another option is not a definition: Maven stops with "Missing argument for
-        // option: D" and runs nothing, so the file overrides nothing. Consuming -X as the value instead would let
-        // the line below it through as a real override, and select a module out of a build that never ran.
+    void aConfigurationMavenRefusesRecordsNoBaseline(@TempDir Path tempDir) throws Exception {
+        // Whether --define before another option is a definition is Maven's judgement, not Kit's: a leading dash
+        // cannot tell the valid name -my.property from the option -X. Maven refuses this file on every
+        // invocation, so no test runs whichever command Kit picks, and the baseline says so rather than
+        // guessing. Pre-empting the refusal here would only risk discarding an override Maven does apply.
         Path workspace = writeScopeInheritingReactor(tempDir.resolve("refused-config"), "<scope>test</scope>",
                 "<app.dir>other-app</app.dir>");
         declareWrapper(workspace, "3.10.2");
@@ -1482,10 +1483,130 @@ class InitCommandTest {
         command.recordBaseline = true;
         assertEquals(0, command.doCall(), printer.output());
 
-        assertEquals(List.of(standaloneInvocation("reporting")), wrapperInvocations(invocation),
-                "a file Maven refuses overrides nothing, so the module is in no reactor here");
+        List<List<String>> attempts = wrapperInvocations(invocation);
+        assertEquals(1, attempts.size(),
+                () -> "Maven refuses the file, so there is nothing to retry: " + attempts);
         var results = baselineResults(workspace);
         assertEquals("not_run", results.get("status").asText(), results::toString);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void cancellingInitStopsTheVersionProbeBeforeAnyTestBuild(@TempDir Path tempDir) throws Exception {
+        // The TUI cancels with Future.cancel(true). Catching the interrupt as "no version" would carry on and
+        // start a test build the caller no longer wants, leaving the probe running behind it. The probe has to
+        // die with the request, and nothing may be launched after it.
+        Path workspace = writeScopeInheritingReactor(tempDir.resolve("cancelled"), "<scope>test</scope>",
+                "<app.dir>other-app</app.dir>");
+        Path pom = workspace.resolve("pom.xml");
+        Files.writeString(pom,
+                Files.readString(pom).replace("<module>reporting</module>", "<module>${app.dir}</module>"));
+        declareWrapperDistribution(workspace, "https://mirror.example.com/maven/maven-bin.zip");
+        Files.writeString(workspace.resolve(".mvn/maven.config"), "-B -Dapp.dir=reporting\n");
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        Path probePid = workspace.resolve("version-probe.pid");
+        // --version blocks until it is killed, which is how a wrapper downloading its distribution behaves.
+        Files.writeString(workspace.resolve("mvnw"), """
+                #!/bin/sh
+                case "$1" in --version) echo $$ > 'PID_PLACEHOLDER'; sleep 120; exit 0 ;; esac
+                { echo 'INVOCATION_MARKER'; printf '%s\\n' "$@"; } >> 'INVOCATION_PLACEHOLDER'
+                exit 0
+                """
+                .replace("PID_PLACEHOLDER", probePid.toString())
+                .replace("INVOCATION_MARKER", INVOCATION_MARKER)
+                .replace("INVOCATION_PLACEHOLDER", invocation.toString()));
+        workspace.resolve("mvnw").toFile().setExecutable(true);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var running = executor.submit((java.util.concurrent.Callable<Integer>) command::doCall);
+            long probeDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+            while (!Files.isRegularFile(probePid) && System.nanoTime() < probeDeadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(Files.isRegularFile(probePid), "the wrapper never reached --version");
+            long pid = Long.parseLong(Files.readString(probePid).trim());
+            running.cancel(true);
+
+            long exitDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+            while (ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)
+                    && System.nanoTime() < exitDeadline) {
+                Thread.onSpinWait();
+            }
+            assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false),
+                    "the version probe outlived the cancelled request");
+
+            // Wait for the worker to actually return before judging what it launched. Checking straight after
+            // the probe dies would pass whether or not the cancellation was honoured.
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS),
+                    "the cancelled init worker never returned");
+            assertFalse(Files.exists(invocation),
+                    () -> "a cancelled init must not start a test build: " + invocation);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aPropertyNameMayBeginWithADash(@TempDir Path tempDir) throws Exception {
+        // Maven takes -my.property=true as the definition --define was waiting for, and applies the override on
+        // the line after it. Refusing every dash-prefixed definition would discard that override and send a
+        // sibling-dependent test off to build its own POM alone.
+        Path workspace = writeScopeInheritingReactor(tempDir.resolve("dashed-name"), "<scope>test</scope>",
+                "<app.dir>other-app</app.dir>");
+        declareWrapper(workspace, "3.10.2");
+        Path pom = workspace.resolve("pom.xml");
+        Files.writeString(pom,
+                Files.readString(pom).replace("<module>reporting</module>", "<module>${app.dir}</module>"));
+        Files.writeString(workspace.resolve(".mvn/maven.config"),
+                "--define\n-my.property=true\n-Dapp.dir=reporting\n");
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), false);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        assertEquals(List.of(reactorInvocation("reporting")), wrapperInvocations(invocation),
+                "a dash-prefixed property name is a definition, and the override below it still applies");
+        var results = baselineResults(workspace);
+        assertEquals("passed", results.get("status").asText(), results::toString);
+        assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"), results::toString);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aQuietWrapperStillReportsItsVersion(@TempDir Path tempDir) throws Exception {
+        // A project whose maven.config carries -q gets a bare number from its own --version, with no banner. That
+        // is still the answer: this one is 3.8.8, which splits the line on whitespace and applies the override,
+        // so the reactor builds the unpublished sibling the test needs. Reading only the banner would miss it.
+        Path workspace = writeScopeInheritingReactor(tempDir.resolve("quiet"), "<scope>test</scope>",
+                "<app.dir>other-app</app.dir>");
+        Path pom = workspace.resolve("pom.xml");
+        Files.writeString(pom,
+                Files.readString(pom).replace("<module>reporting</module>", "<module>${app.dir}</module>"));
+        declareWrapperDistribution(workspace, "https://mirror.example.com/maven/maven-bin.zip");
+        Files.writeString(workspace.resolve(".mvn/maven.config"), "-q -Dapp.dir=reporting\n");
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), false,
+                "3.8.8");
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        assertEquals(List.of(reactorInvocation("reporting")), wrapperInvocations(invocation),
+                "a quiet wrapper answers with the version alone, and it is still 3.8.8");
+        var results = baselineResults(workspace);
+        assertEquals("passed", results.get("status").asText(), results::toString);
+        assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"), results::toString);
     }
 
     @Test
@@ -1507,7 +1628,7 @@ class InitCommandTest {
                 "# Example: --define app.dir=reporting\n");
         Path invocation = workspace.resolve("mvnw-invocation.txt");
         writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), true,
-                "3.9.3");
+                "Apache Maven 3.9.3 (deadbeef)");
 
         CapturingPrinter printer = new CapturingPrinter();
         InitCommand command = initCommand(workspace, printer);
@@ -1648,12 +1769,12 @@ class InitCommandTest {
     }
 
     /**
-     * As above, and able to answer {@code --version} the way a real wrapper does. That is the only way to learn which
-     * Maven a renamed distribution actually is; a null version is a wrapper that cannot say. The answer is not recorded
-     * as an invocation, because asking is not running a build.
+     * As above, and able to answer {@code --version} with exactly the line given — the full banner, or the bare number
+     * a quiet Maven prints. That is the only way to learn which Maven a renamed distribution actually is; a null answer
+     * is a wrapper that cannot say. The answer is not recorded as an invocation, because asking is not running a build.
      */
     private static void writeRecordingWrapper(
-            Path wrapperDir, Path invocation, Path reports, boolean rejectProjectSelection, String reportedVersion)
+            Path wrapperDir, Path invocation, Path reports, boolean rejectProjectSelection, String versionAnswer)
             throws Exception {
         Files.writeString(wrapperDir.resolve("mvnw"), """
                 #!/bin/sh
@@ -1668,9 +1789,9 @@ class InitCommandTest {
                 XML
                 exit 0
                 """
-                .replace("VERSION_PLACEHOLDER", reportedVersion == null
+                .replace("VERSION_PLACEHOLDER", versionAnswer == null
                         ? "exit 1"
-                        : "echo 'Apache Maven " + reportedVersion + " (deadbeef)'; exit 0")
+                        : "echo '" + versionAnswer + "'; exit 0")
                 .replace("INVOCATION_MARKER", INVOCATION_MARKER)
                 .replace("INVOCATION_PLACEHOLDER", invocation.toString())
                 .replace("REPORTS_PLACEHOLDER", reports.toString())

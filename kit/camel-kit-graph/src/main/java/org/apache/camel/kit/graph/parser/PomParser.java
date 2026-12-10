@@ -125,10 +125,12 @@ public class PomParser implements GraphParser {
             }
         }
 
-        // An enclosing build contributes siblings only if its module declarations reach the selected POM.
-        // Inheritance is independent: a non-member can still inherit management directly from a local parent.
+        // A build contributes siblings only if its own module declarations reach the selected POM. The aggregator
+        // need not enclose it: a POM may name a parent in a sibling directory that aggregates both of them, and
+        // Maven builds that reactor all the same. Inheritance stays independent — a project that belongs to no
+        // reactor here still reads the parent it declares.
         Set<Path> members = new LinkedHashSet<>(scanned.keySet());
-        for (Path pom : enclosing) {
+        for (Path pom : List.copyOf(candidates.keySet())) {
             Set<Path> reactor = new LinkedHashSet<>();
             pending.add(pom);
             while (!pending.isEmpty()) {
@@ -326,6 +328,13 @@ public class PomParser implements GraphParser {
         var visited = new HashSet<Path>();
         Model model = models.get(file);
         while (model != null && visited.add(file)) {
+            // Maven applies a default-active profile's properties over the POM's own, and a child's over its
+            // parent's. The walk is child-first and keeps the first value it sees, so profiles go in first.
+            for (var profile : model.getProfiles()) {
+                if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
+                    profile.getProperties().forEach(properties::putIfAbsent);
+                }
+            }
             model.getProperties().forEach(properties::putIfAbsent);
             var parent = model.getParent();
             Path parentFile = parentPomCandidate(file, parent);

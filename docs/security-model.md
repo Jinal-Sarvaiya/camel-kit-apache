@@ -572,14 +572,16 @@ violation warrants coordinated disclosure and a CVE; **hardening** means it is f
    `pom.xml` of every directory between the two, and the ones the reactor itself points at — the parent a
    POM declares and the modules an aggregator declares, unconditionally or in a profile marked
    `activeByDefault` — up to 64 of them, following only a relative `<relativePath>` or `<module>` and only
-   to regular files named `pom.xml`. A `<module>` written as a property reference is interpolated in the
-   declaring POM first, and one that stays unresolved is not followed. Each is checked against the same
+   to regular files named `pom.xml`. A `<module>` written as a property reference is interpolated against
+   the declaring POM's properties, including those it inherits and those a default-active profile supplies,
+   and one that stays unresolved is not followed. Each is checked against the same
    link and
    confinement rules, against the enclosing root rather than the narrowed scope, so nothing outside a
    directory the operator already selected is read, and an unreadable one is skipped rather than failing
-   the build. An enclosing build contributes its siblings only once its own module declarations reach the
-   selected POM, so an independent application below that root is not resolved against a reactor it does
-   not belong to; inheritance is separate, and such an application still reads the parent it declares.
+   the build. A build contributes its siblings only once its own module declarations reach the selected
+   POM — whether it encloses that POM or is a parent beside it — so an independent application below the
+   root is not resolved against a reactor it does not belong to; inheritance is separate, and such an
+   application still reads the parent it declares.
    These POMs supply Maven resolution context only — inherited properties, dependency
    management, versions and scopes — and emit no node, edge or provenance, so a sibling module's content
    stays out of the graph. VCS and build/dependency directories named `.git`, `.svn`,

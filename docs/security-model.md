@@ -565,7 +565,27 @@ violation warrants coordinated disclosure and a CVE; **hardening** means it is f
    including when an older graph exists.
    A timeout discards that parser's partial result. `GraphParser` refuses file links and outside-root
    inputs, bounds each source to 16 MiB, aggregate recognized source to 256 MiB, and discovery to
-   100,000 visited filesystem entries. VCS and build/dependency directories named `.git`, `.svn`,
+   100,000 visited filesystem entries.
+   One narrowing is explicit: when a command scopes the graph to a module inside a root it is already
+   working in — a migration selected by `init --here`, or `graph generate` reusing that saved scope — it
+   may name that enclosing root as the POM parser's Maven resolution root. The parser then also reads the
+   `pom.xml` of every directory between the two, and the ones the reactor itself points at — the parent a
+   POM declares and the modules an aggregator declares, unconditionally or in a profile marked
+   `activeByDefault` — up to 64 of them, following only a relative `<relativePath>` or `<module>` and only
+   to regular files named `pom.xml`. A `<module>` written as a property reference is interpolated against
+   the declaring POM's properties, including those it inherits and those a default-active profile supplies —
+   the last profile to set one wins, as in Maven's effective POM — and one that stays unresolved is not
+   followed. Each is checked against the same
+   link and
+   confinement rules, against the enclosing root rather than the narrowed scope, so nothing outside a
+   directory the operator already selected is read, and an unreadable one is skipped rather than failing
+   the build. A build contributes its siblings only once its own module declarations reach the selected
+   POM — whether it encloses that POM or is a parent beside it — so an independent application below the
+   root is not resolved against a reactor it does not belong to; inheritance is separate, and such an
+   application still reads the parent it declares.
+   These POMs supply Maven resolution context only — inherited properties, dependency
+   management, versions and scopes — and emit no node, edge or provenance, so a sibling module's content
+   stays out of the graph. VCS and build/dependency directories named `.git`, `.svn`,
    `.hg`, `target`, `build` and `node_modules` below the selected root are pruned before traversal.
    Exceeding a discovery or source limit fails graph generation with a diagnostic; init reports a warning.
    Reads enforce the per-file bound again. The selected root may itself

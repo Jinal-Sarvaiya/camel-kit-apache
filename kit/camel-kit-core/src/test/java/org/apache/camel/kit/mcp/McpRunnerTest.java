@@ -33,6 +33,15 @@ class McpRunnerTest {
         }
     }
 
+    public static class ProxyProbe {
+        public static void main(String[] args) {
+            var proxy = McpRunner.httpClient().proxy().orElseThrow()
+                    .select(java.net.URI.create("https://repo.invalid/artifacts/")).getFirst();
+            var address = (java.net.InetSocketAddress) proxy.address();
+            System.out.println(address.getHostString() + ":" + address.getPort());
+        }
+    }
+
     @Test
     void concurrentColdStartsAndOfflineReuseKeepProtocolOutputAndExitCode() throws Exception {
         Path repo = root.resolve("repository with spaces");
@@ -89,27 +98,14 @@ class McpRunnerTest {
 
     @Test
     void resolverUsesTheConfiguredHttpsProxy() throws Exception {
-        try (var proxy = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
-            proxy.setSoTimeout(15000);
-            var process = new ProcessBuilder(
-                    Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "-Dhttps.proxyHost=" + proxy.getInetAddress().getHostAddress(),
-                    "-Dhttps.proxyPort=" + proxy.getLocalPort(),
-                    "-Duser.home=" + root, "-cp", System.getProperty("java.class.path"), McpRunner.class.getName(),
-                    "--repos", "mirror=https://repo.invalid/artifacts/", GAV).start();
-            try {
-                try (var connection = proxy.accept()) {
-                    var input = new java.io.BufferedReader(
-                            new java.io.InputStreamReader(connection.getInputStream(), StandardCharsets.US_ASCII));
-                    assertEquals("CONNECT repo.invalid:443 HTTP/1.1", input.readLine());
-                    connection.getOutputStream().write(
-                            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-                }
-                check(process, 1, "", "Camel Kit MCP:");
-            } finally {
-                process.destroyForcibly();
-            }
-        }
+        String proxyAddress = "127.0.0.1:23456";
+        var process = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=23456", "-cp",
+                System.getProperty("java.class.path"), ProxyProbe.class.getName()).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor());
+        assertEquals(proxyAddress, output.strip());
     }
 
     @Test

@@ -47,12 +47,20 @@ public class BizTalkBindingParser {
      * @param graph       the project graph to populate
      */
     public void parse(Path bindingFile, ProjectGraph graph) {
+        parse(bindingFile.getParent(), bindingFile, graph);
+    }
+
+    /** Parse a binding file while recording its path relative to the application root. */
+    public void parse(Path projectRoot, Path bindingFile, ProjectGraph graph) {
         try {
             if (!Files.exists(bindingFile)) {
                 return;
             }
 
-            parseBindingXml(bindingFile, graph);
+            String relativeFile = projectRoot == null
+                    ? bindingFile.getFileName().toString()
+                    : projectRoot.relativize(bindingFile).toString().replace('\\', '/');
+            parseBindingXml(bindingFile, relativeFile, graph);
         } catch (Exception e) {
             warningConsumer.accept("Failed to parse BizTalk binding file: " + bindingFile + " - " + e.getMessage());
         }
@@ -61,7 +69,7 @@ public class BizTalkBindingParser {
     /**
      * Parse the binding XML file using StAX.
      */
-    private void parseBindingXml(Path bindingFile, ProjectGraph graph) throws Exception {
+    private void parseBindingXml(Path bindingFile, String relativeFile, ProjectGraph graph) throws Exception {
         List<GraphNode> pendingNodes = new ArrayList<>();
         XMLInputFactory factory = XMLInputFactory.newInstance();
         factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
@@ -79,9 +87,9 @@ public class BizTalkBindingParser {
                         String localName = reader.getLocalName();
 
                         if ("ReceiveLocation".equals(localName)) {
-                            parseReceiveLocation(reader, pendingNodes);
+                            parseReceiveLocation(reader, relativeFile, pendingNodes);
                         } else if ("SendPort".equals(localName)) {
-                            parseSendPort(reader, pendingNodes);
+                            parseSendPort(reader, relativeFile, pendingNodes);
                         }
                     }
                 }
@@ -97,7 +105,9 @@ public class BizTalkBindingParser {
     /**
      * Parse ReceiveLocation element and create adapter node.
      */
-    private void parseReceiveLocation(XMLStreamReader reader, List<GraphNode> pendingNodes) throws Exception {
+    private void parseReceiveLocation(
+            XMLStreamReader reader, String relativeFile, List<GraphNode> pendingNodes)
+            throws Exception {
         String name = reader.getAttributeValue(null, "Name");
         String address = null;
         String transportType = null;
@@ -138,6 +148,7 @@ public class BizTalkBindingParser {
 
             Map<String, String> nodeProps = new HashMap<>();
             nodeProps.put("name", name);
+            nodeProps.put("file", relativeFile);
             nodeProps.put("direction", "receive");
             if (transportType != null) {
                 nodeProps.put("transportType", transportType);
@@ -160,7 +171,8 @@ public class BizTalkBindingParser {
     /**
      * Parse SendPort element and create adapter node.
      */
-    private void parseSendPort(XMLStreamReader reader, List<GraphNode> pendingNodes) throws Exception {
+    private void parseSendPort(XMLStreamReader reader, String relativeFile, List<GraphNode> pendingNodes)
+            throws Exception {
         String name = reader.getAttributeValue(null, "Name");
         String address = null;
         String transportType = null;
@@ -196,6 +208,7 @@ public class BizTalkBindingParser {
 
             Map<String, String> nodeProps = new HashMap<>();
             nodeProps.put("name", name);
+            nodeProps.put("file", relativeFile);
             nodeProps.put("direction", "send");
             if (transportType != null) {
                 nodeProps.put("transportType", transportType);

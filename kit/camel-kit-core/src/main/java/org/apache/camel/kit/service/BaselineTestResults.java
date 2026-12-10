@@ -61,6 +61,28 @@ final class BaselineTestResults {
      *                       starting the test process to ensure only reports from the current invocation are included
      */
     static CollectionResult collect(Path projectRoot, Instant afterTimestamp) throws IOException {
+        return collect(projectRoot, projectRoot, afterTimestamp);
+    }
+
+    /**
+     * As {@link #collect(Path, Instant)}, but the module prefix of each test identity is computed against
+     * {@code identityRoot} instead of the directory the reports are discovered under.
+     * <p>
+     * Validation re-runs the tests from the initialized workspace and builds {@code [module:]class#method} against it,
+     * so a baseline recorded for a module below that workspace has to name its tests the same way or every identity
+     * would read as a disappeared test. Discovery stays rooted at {@code projectRoot}: only the module the graph was
+     * scoped to contributes outcomes, even when the reactor built its siblings too.
+     *
+     * @param projectRoot  the directory the reports are discovered under
+     * @param identityRoot the directory test identities are qualified against; ignored when it is not an ancestor of
+     *                     {@code projectRoot}
+     */
+    static CollectionResult collect(Path projectRoot, Path identityRoot, Instant afterTimestamp) throws IOException {
+        Path scanned = projectRoot.toAbsolutePath().normalize();
+        Path identities = identityRoot == null ? scanned : identityRoot.toAbsolutePath().normalize();
+        if (!scanned.startsWith(identities)) {
+            identities = scanned;
+        }
         Map<String, Outcome> outcomes = new TreeMap<>();
         List<Path> reports = new ArrayList<>();
         try (Stream<Path> paths = Files.walk(projectRoot)) {
@@ -85,7 +107,7 @@ final class BaselineTestResults {
         int failedReports = 0;
         for (Path report : reports) {
             try {
-                readReport(projectRoot, report, outcomes);
+                readReport(identities, report, outcomes);
             } catch (Exception e) {
                 failedReports++;
             }
@@ -94,7 +116,7 @@ final class BaselineTestResults {
         return new CollectionResult(outcomes, complete, failedReports);
     }
 
-    private static void readReport(Path projectRoot, Path report, Map<String, Outcome> outcomes) throws Exception {
+    private static void readReport(Path identityRoot, Path report, Map<String, Outcome> outcomes) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
@@ -104,7 +126,7 @@ final class BaselineTestResults {
 
         // Extract module path from report path: e.g. "module-a/target/surefire-reports/TEST-X.xml" → "module-a"
         // Root module reports are just "target/surefire-reports/TEST-X.xml" → "" (empty module)
-        String relativeReportPath = projectRoot.relativize(report).toString().replace('\\', '/');
+        String relativeReportPath = relativeToIdentityRoot(identityRoot, report);
         String modulePrefix = "";
         if (relativeReportPath.contains("/target/")) {
             String modulePath = relativeReportPath.substring(0, relativeReportPath.indexOf("/target/"));
@@ -131,6 +153,15 @@ final class BaselineTestResults {
                         "Duplicate test identity '" + id + "' in " + report + "; baseline collection cannot continue");
             }
             outcomes.put(id, outcomeOf(testCase));
+        }
+    }
+
+    /** The report path as the identity root sees it, or just its file name when the two share no base. */
+    private static String relativeToIdentityRoot(Path identityRoot, Path report) {
+        try {
+            return identityRoot.relativize(report.toAbsolutePath().normalize()).toString().replace('\\', '/');
+        } catch (IllegalArgumentException e) {
+            return report.getFileName().toString();
         }
     }
 

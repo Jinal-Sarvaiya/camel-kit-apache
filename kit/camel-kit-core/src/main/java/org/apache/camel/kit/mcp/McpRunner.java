@@ -106,7 +106,7 @@ public final class McpRunner {
                         "Offline runner cache miss for " + coordinate + ". Start the server once online to populate "
                                       + dir);
             }
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+            HttpClient client = httpClient();
             String path = gav[0].replace('.', '/') + "/" + gav[1] + "/" + gav[2] + "/";
             for (String repo : repos.split(",", -1)) {
                 String location = repo.substring(repo.indexOf('=') + 1).strip();
@@ -171,6 +171,11 @@ public final class McpRunner {
             }
             throw new IOException("Runner " + coordinate + " was not found in " + repos);
         }
+    }
+
+    static HttpClient httpClient() {
+        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+                .proxy(java.net.ProxySelector.getDefault()).build();
     }
 
     private static Path offlineKnowledgeIndex() throws IOException {

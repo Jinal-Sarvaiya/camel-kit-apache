@@ -1,7 +1,9 @@
 package org.apache.camel.kit.service;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -10,7 +12,9 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -18,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
@@ -43,12 +48,19 @@ import org.apache.camel.kit.graph.ProjectDiscovery;
 import org.apache.camel.kit.graph.ProjectDiscovery.DiscoveryResult;
 import org.apache.camel.kit.graph.ProjectGraph;
 import org.apache.camel.kit.graph.RuntimeDetector;
+import org.apache.camel.kit.graph.model.GraphNode;
 import org.apache.camel.kit.graph.model.NodeType;
 import org.apache.camel.kit.graph.parser.GraphParser;
+import org.apache.camel.kit.graph.parser.MavenProperties;
+import org.apache.camel.kit.packs.MigrationPackRegistry;
+import org.apache.camel.kit.packs.MigrationPackSelector;
 import org.apache.camel.kit.util.ConfinedPaths;
 import org.apache.camel.kit.util.TemplateUtils;
 import org.apache.camel.kit.workflow.MigrationParsers;
 import org.apache.camel.kit.workflow.SkillCatalog;
+
+import org.apache.maven.model.Model;
+import org.apache.maven.model.io.xpp3.MavenXpp3Reader;
 
 /**
  * Initializes Camel-Kit workspaces.
@@ -60,11 +72,15 @@ public class InitService {
     /** Upper bound for the opt-in baseline test run. */
     private static final long BASELINE_TEST_TIMEOUT_SECONDS = 600;
 
+    /** A reactor is a handful of modules; a POM graph larger than this is not an aggregator tree being walked. */
+    private static final int MAX_REACTOR_POMS = 256;
+
     /**
      * Reports what initialization would do to each file an existing project may already own, without writing anything.
      * Runs the same validation as {@link #initialize}, so a request that would be rejected is rejected here too.
      */
     public List<ManagedFiles.Change> preview(InitRequest request) throws Exception {
+        resolveMigration(request.targetDir(), request);
         AgentConfig agent = AgentRegistry.get(request.agentName());
         if (agent == null) {
             throw new IllegalArgumentException(AgentRegistry.unsupportedAgentMessage(request.agentName()));
@@ -168,6 +184,9 @@ public class InitService {
         String citrusVersion = request.resolvedCitrusVersion();
 
         boolean isExistingProject = isExistingCamelProject(targetDir, request.sourcePlatform());
+        // The preview must make the same source-choice decision as initialization before it claims
+        // that the workspace can be written.
+        MigrationResolution migration = resolveMigration(targetDir, request);
         if (request.dryRun()) {
             return performDryRun(request, agent);
         }
@@ -197,7 +216,7 @@ public class InitService {
             progress.startTask("\uD83D\uDCDD", "Writing configuration");
             files.beginCatalogTracking();
             previous = createConfigFile(camelKitDir, request.projectName(), request.agentName(), agent, request,
-                    createdPaths,
+                    migration, createdPaths,
                     isExistingProject);
             createConstitution(docsDir, request, files, createdPaths);
             copyAdditionalTemplates(camelKitDir.resolve("templates"), createdPaths);
@@ -226,7 +245,8 @@ public class InitService {
         }
 
         progress.startTask("\uD83D\uDD0D", "Building project graph");
-        InitGraphSummary graph = buildProjectGraph(targetDir, camelKitDir, request, warnings, createdPaths, previous);
+        InitGraphSummary graph = buildProjectGraph(targetDir, camelKitDir, request, warnings, createdPaths, previous,
+                migration);
         progress.finishTask();
 
         int citrusSchemaCount = 0;
@@ -299,6 +319,7 @@ public class InitService {
             String agentName,
             AgentConfig agent,
             InitRequest request,
+            MigrationResolution migration,
             List<Path> createdPaths,
             boolean isExistingProject)
             throws Exception {
@@ -351,10 +372,13 @@ public class InitService {
         if (!isExistingProject) {
             writeVersionConfig(config, request.distribution(), "main");
         }
-        if (request.sourcePlatform() != null && !"auto".equals(request.sourcePlatform())) {
-            config.setProperty("project.sourcePlatform", request.sourcePlatform());
+        if (migration.packId() != null) {
+            config.setProperty("project.sourcePlatform", migration.packId());
+            String savedPath = migration.sourcePath().toString().replace('\\', '/');
+            config.setProperty("project.sourcePath", savedPath.isEmpty() ? "." : savedPath);
         } else {
             config.remove("project.sourcePlatform");
+            config.remove("project.sourcePath");
         }
 
         var out = new ByteArrayOutputStream();
@@ -468,30 +492,37 @@ public class InitService {
             Path camelKitDir,
             InitRequest request,
             List<InitWarning> warnings,
-            List<Path> createdPaths, Properties previous)
+            List<Path> createdPaths, Properties previous,
+            MigrationResolution migration)
             throws Exception {
         Path graphFile = camelKitDir.resolve("project-graph.json");
         try {
-            GraphBuildResult result = MigrationParsers.newGraphBuilder().buildWithDiagnostics(targetDir);
+            GraphBuildResult result = migration.result();
+            if (!result.successful()) {
+                String summary = result.failureSummary();
+                reportWarning(request, warnings, "Could not build project graph: " + summary);
+                recordUnresolvedDiscovery(camelKitDir, summary);
+                return null;
+            }
             for (ParserDiagnostic diagnostic : result.warningDiagnostics()) {
                 reportWarning(request, warnings, "Project graph warning: " + diagnostic.summary());
             }
-            if (!result.successful()) {
-                throw new IllegalStateException(result.failureSummary());
-            }
             ProjectGraph projectGraph = result.graph();
+            Path graphRoot = targetDir.resolve(migration.sourcePath()).normalize();
+            Path temporary = Files.createTempFile(camelKitDir, "project-graph-", ".json");
+            try {
+                GraphSerializer.write(projectGraph, temporary, graphRoot.toAbsolutePath().toString());
+                AtomicFileWriter.replace(temporary, graphFile);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+            createdPaths.add(graphFile);
             if (projectGraph.nodeCount() > 0) {
-                Path temporary = Files.createTempFile(camelKitDir, "project-graph-", ".json");
-                try {
-                    GraphSerializer.write(projectGraph, temporary, targetDir.toAbsolutePath().toString());
-                    AtomicFileWriter.replace(temporary, graphFile);
-                } finally {
-                    Files.deleteIfExists(temporary);
-                }
-                createdPaths.add(graphFile);
                 String detectedProjectType = detectProjectType(projectGraph, request, warnings);
+                GraphBuildResult runtimeResult = withSelectedMavenAncestry(migration, projectGraph, result);
                 String detectedRuntime
-                        = updateConfigWithRuntime(camelKitDir, result, request, warnings, targetDir, previous);
+                        = updateConfigWithRuntime(
+                                camelKitDir, runtimeResult, request, warnings, graphRoot, targetDir, previous);
                 InitGraphSummary graph = new InitGraphSummary(
                         graphFile,
                         projectGraph.nodeCount(),
@@ -502,8 +533,10 @@ public class InitService {
                 return graph;
             }
             InitGraphSummary graph = new InitGraphSummary(graphFile, 0, 0, "", "");
-            request.reporter().graphSkipped();
+            request.reporter().graphBuilt(graph);
             return graph;
+        } catch (AmbiguousMigrationSourceException e) {
+            throw e;
         } catch (IllegalStateException e) {
             // Rethrow fatal errors for existing projects (e.g., undetectable Camel version)
             // Graph parse failures are converted to warnings instead
@@ -517,6 +550,257 @@ public class InitService {
             reportWarning(request, warnings, "Could not build project graph: " + e.getMessage());
             recordUnresolvedDiscovery(camelKitDir, e.getMessage());
             return null;
+        }
+    }
+
+    private MigrationResolution resolveMigration(Path targetDir, InitRequest request) throws Exception {
+        SkillCatalog catalog = MigrationParsers.catalogForAvailablePacks();
+        GraphBuildResult discovery = MigrationParsers.newGraphBuilder(catalog, null).buildWithDiagnostics(targetDir);
+        if (!discovery.successful()) {
+            Properties existing = new Properties();
+            Path configFile = targetDir.resolve(".camel-kit/config.properties");
+            if (Files.isRegularFile(configFile)) {
+                try (var input = Files.newInputStream(configFile)) {
+                    existing.load(input);
+                }
+            }
+            String previousPack = existing.getProperty("project.sourcePlatform");
+            Path previousScope = Path.of(existing.getProperty("project.sourcePath", ".")).normalize();
+            return new MigrationResolution(discovery, previousPack, previousScope, discovery.graph());
+        }
+        Set<String> packIds = MigrationParsers.availablePackIds(catalog);
+        MigrationPackSelector selector = new MigrationPackSelector(
+                MigrationPackRegistry.getAllPacks().stream()
+                        .filter(pack -> packIds.contains(pack.packId())).toList());
+        String requestedPack = request.sourcePlatform();
+        if (requestedPack == null || requestedPack.isBlank()) {
+            requestedPack = "auto";
+        }
+        var selected = selector.selectPack(discovery.graph(), requestedPack);
+        if (!"auto".equalsIgnoreCase(requestedPack) && selected.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Unknown or unavailable migration source platform '" + requestedPack
+                                               + "'. Available: " + packIds);
+        }
+        if (selected.isEmpty() && selector.isMixedProject(discovery.graph())) {
+            var candidates = selector.getDetectionResults(discovery.graph(), targetDir);
+            List<String> choices = new ArrayList<>();
+            for (var candidate : candidates) {
+                choices.add("--source-platform " + candidate.packId + " (" + candidate.sourcePath + ")");
+            }
+            throw new AmbiguousMigrationSourceException(
+                    "Multiple migration sources detected. Rerun init with one choice: " + String.join(" or ", choices));
+        }
+        if (selected.isEmpty()) {
+            return new MigrationResolution(discovery, null, Path.of("."), discovery.graph());
+        }
+        var pack = selected.get();
+        List<Path> sourcePaths = pack.detectSourcePaths(discovery.graph());
+        if (sourcePaths.size() > 1) {
+            throw new AmbiguousMigrationSourceException(
+                    "Several " + pack.packId() + " application modules were detected: " + sourcePaths
+                                                        + ". Run init --here --source-platform " + pack.packId()
+                                                        + " from the single module you want to migrate.");
+        }
+        Optional<Path> detectedSourcePath = sourcePaths.stream().findFirst()
+                .or(() -> pack.detectSourcePath(discovery.graph()));
+        if (detectedSourcePath.isEmpty() && pack.sourcePathRequired(discovery.graph())) {
+            throw new AmbiguousMigrationSourceException(
+                    "No application module for migration source " + pack.packId()
+                                                        + " could be identified. Choose a source directory and rerun init.");
+        }
+        Path sourcePath = detectedSourcePath.orElse(Path.of("."));
+        Path scope = targetDir.resolve(sourcePath).normalize();
+        if (!scope.startsWith(targetDir.normalize()) || !Files.isDirectory(scope)) {
+            scope = targetDir;
+            sourcePath = Path.of(".");
+        }
+        // The scoped build narrows the graph to the selected module, but Maven resolves that module against the
+        // POMs above it, so inheritance is still read up to the directory init was pointed at.
+        GraphBuildResult result = MigrationParsers.newGraphBuilder(catalog, null, pack.packId())
+                .withMavenResolutionRoot(targetDir)
+                .buildWithDiagnostics(scope);
+        if (!result.successful()) {
+            throw new IllegalStateException(result.failureSummary());
+        }
+        return new MigrationResolution(result, pack.packId(), sourcePath, discovery.graph());
+    }
+
+    /** Retain only the selected module's local Maven parent metadata when runtime discovery needs inherited values. */
+    private static GraphBuildResult withSelectedMavenAncestry(
+            MigrationResolution migration, ProjectGraph scopedGraph, GraphBuildResult scopedResult) {
+        if (migration.packId() == null || migration.discoveryGraph() == null) {
+            return scopedResult;
+        }
+        // Every comparison below is between relative POM names, so both sides use the parser's representation.
+        String appPom = normalizedPath(migration.sourcePath().resolve("pom.xml").normalize().toString());
+        ProjectGraph discovery = migration.discoveryGraph();
+        Map<String, Map<String, String>> pomsByCoordinate = new LinkedHashMap<>();
+        discovery.findByType(NodeType.MAVEN_ARTIFACT).stream().map(node -> node.properties())
+                .filter(fields -> fields.getOrDefault("file", "").endsWith("pom.xml"))
+                .forEach(fields -> pomsByCoordinate.put(mavenCoordinate(fields), fields));
+
+        Set<String> ancestryFiles = new LinkedHashSet<>();
+        String currentFile = appPom;
+        while (ancestryFiles.add(currentFile)) {
+            String declaringFile = currentFile;
+            Optional<Map<String, String>> parent = discovery.findByType(NodeType.CONFIG_PROPERTY).stream()
+                    .map(node -> node.properties())
+                    .filter(fields -> "parent".equals(fields.get("kind"))
+                            && declaringFile.equals(normalizedPath(fields.get("file"))))
+                    .findFirst();
+            if (parent.isEmpty()) {
+                break;
+            }
+            Map<String, String> parentFields = parent.get();
+            Map<String, String> parentPom = pomsByCoordinate.get(mavenCoordinate(parentFields));
+            if (parentPom == null) {
+                break;
+            }
+            String parentFile = normalizedPath(parentPom.get("file"));
+            if (parentFile.equals(currentFile)) {
+                break;
+            }
+            currentFile = parentFile;
+        }
+        if (ancestryFiles.size() <= 1) {
+            return scopedResult;
+        }
+        // Keep the nearest imported BOM for each coordinate along the selected module's inheritance chain. This
+        // preserves effective parent platform/framework constraints while allowing a child import to supersede the
+        // same BOM from an ancestor.
+        Set<String> effectiveBomIds = new LinkedHashSet<>();
+        Set<String> seenBomCoordinates = new LinkedHashSet<>();
+        for (String file : ancestryFiles) {
+            for (var node : discovery.findByType(NodeType.CONFIG_PROPERTY)) {
+                Map<String, String> fields = node.properties();
+                if (file.equals(normalizedPath(fields.get("file"))) && "managed".equals(fields.get("kind"))
+                        && "pom".equals(fields.get("type")) && "import".equals(fields.get("scope"))) {
+                    String coordinate = fields.getOrDefault("groupId", "") + ":"
+                                        + fields.getOrDefault("artifactId", "") + ":"
+                                        + fields.getOrDefault("type", "pom");
+                    if (seenBomCoordinates.add(coordinate)) {
+                        effectiveBomIds.add(node.id());
+                    }
+                }
+            }
+        }
+        Map<String, String> moduleProperties = effectiveProperties(discovery, ancestryFiles, appPom);
+        ProjectGraph runtimeGraph = new ProjectGraph();
+        runtimeGraph.merge(scopedGraph);
+        discovery.findByType(NodeType.CONFIG_PROPERTY).stream()
+                .filter(node -> {
+                    Map<String, String> fields = node.properties();
+                    if (!fields.containsKey("kind")) {
+                        return false;
+                    }
+                    String file = normalizedPath(fields.get("file"));
+                    if (appPom.equals(file)) {
+                        return true;
+                    }
+                    if (!ancestryFiles.contains(file)) {
+                        return false;
+                    }
+                    // The selected application's POM already contains effective Camel version evidence. Keep its
+                    // nearest inherited BOM imports and parent links for runtime/platform discovery, plus inherited
+                    // Fuse evidence, but do not merge superseded Camel properties from ancestors.
+                    return "parent".equals(fields.get("kind")) || effectiveBomIds.contains(node.id())
+                            || org.apache.camel.kit.graph.RuntimeDetector.isFuseEvidence(fields);
+                })
+                .map(node -> inSelectedModuleContext(node, moduleProperties))
+                .forEach(runtimeGraph::addNode);
+        return new GraphBuildResult(runtimeGraph, scopedResult.diagnostics());
+    }
+
+    /**
+     * The Maven properties in effect for the selected module: its own declarations, then each ancestor's in turn, so a
+     * nearer declaration wins exactly as Maven resolves inherited properties. A reference can span the levels — a
+     * parent may define one property in terms of another that the module, or an intermediate parent, overrides — so the
+     * whole chain is needed, not just what the module itself declares. Maven's built-in project coordinates are part of
+     * that context too: an ancestor may import a BOM at {@code ${project.version}}, which resolves against the module
+     * that inherits it rather than the POM that wrote it.
+     */
+    private static Map<String, String> effectiveProperties(
+            ProjectGraph discovery, Set<String> ancestryFiles, String appPom) {
+        Map<String, Map<String, String>> declarations = new LinkedHashMap<>();
+        for (var node : discovery.findByType(NodeType.CONFIG_PROPERTY)) {
+            Map<String, String> fields = node.properties();
+            if (!"module-property".equals(fields.get("kind"))) {
+                continue;
+            }
+            String file = normalizedPath(fields.get("file"));
+            if (file != null && fields.get("property") != null && fields.get("value") != null) {
+                declarations.computeIfAbsent(file, key -> new LinkedHashMap<>())
+                        .put(fields.get("property"), fields.get("value"));
+            }
+        }
+        Map<String, String> effective = new LinkedHashMap<>();
+        for (String file : ancestryFiles) {
+            declarations.getOrDefault(file, Map.of()).forEach(effective::putIfAbsent);
+        }
+        // Set last, and overriding: these come from the selected module's model, which in Maven wins over a
+        // <properties> declaration of the same name. The POM parser builds its own context the same way.
+        discovery.findByType(NodeType.MAVEN_ARTIFACT).stream()
+                .map(node -> node.properties())
+                .filter(fields -> appPom.equals(normalizedPath(fields.get("file"))))
+                .findFirst()
+                .ifPresent(fields -> List.of("groupId", "artifactId", "version").forEach(coordinate -> {
+                    String value = fields.get(coordinate);
+                    if (value != null) {
+                        effective.put("project." + coordinate, value);
+                    }
+                }));
+        return effective;
+    }
+
+    /**
+     * An inherited declaration carries the version its own POM resolved, but the module that inherits it may override a
+     * property the declaration references, directly or through another property. Re-resolving the recorded expression
+     * against the module's effective properties gives the version Maven would use here. An expression this chain cannot
+     * resolve is left unresolved rather than falling back to the ancestor's value, which was interpolated in a
+     * different property context.
+     */
+    private static GraphNode inSelectedModuleContext(GraphNode node, Map<String, String> moduleProperties) {
+        Map<String, String> fields = node.properties();
+        String expression = fields.get("versionExpression");
+        if (expression == null) {
+            return node;
+        }
+        String resolved = resolveInProperties(expression, moduleProperties);
+        String version = resolved != null ? resolved : expression;
+        if (version.equals(fields.get("version"))) {
+            return node;
+        }
+        Map<String, String> overridden = new LinkedHashMap<>(fields);
+        overridden.put("version", version);
+        return new GraphNode(node.id(), node.type(), Map.copyOf(overridden));
+    }
+
+    /**
+     * Resolve a {@code ${property}} chain, or null when these properties do not define every reference in it or its
+     * expansion runs away. A reference may be only part of the value, as in {@code 2.7.${boot.patch}}.
+     */
+    private static String resolveInProperties(String expression, Map<String, String> properties) {
+        String value = MavenProperties.interpolate(expression, properties::get);
+        return value == null || value.contains("${") ? null : value;
+    }
+
+    private static String normalizedPath(String file) {
+        return file == null ? null : file.replace('\\', '/');
+    }
+
+    private static String mavenCoordinate(Map<String, String> fields) {
+        return fields.getOrDefault("groupId", "") + ":" + fields.getOrDefault("artifactId", "") + ":"
+               + fields.getOrDefault("version", "");
+    }
+
+    private record MigrationResolution(
+            GraphBuildResult result, String packId, Path sourcePath, ProjectGraph discoveryGraph) {
+    }
+
+    private static final class AmbiguousMigrationSourceException extends IllegalArgumentException {
+        private AmbiguousMigrationSourceException(String message) {
+            super(message);
         }
     }
 
@@ -574,7 +858,7 @@ public class InitService {
     private String updateConfigWithRuntime(
             Path dir,
             GraphBuildResult result, InitRequest request, List<InitWarning> warnings,
-            Path projectRoot, Properties previous)
+            Path projectRoot, Path workspaceRoot, Properties previous)
             throws Exception {
         Path configFile = dir.resolve("config.properties");
         Properties config = new Properties();
@@ -659,22 +943,22 @@ public class InitService {
             config.setProperty("project.hasTests", String.valueOf(discovery.hasTests()));
             if (discovery.hasTests()) {
                 // Record baseline test files for regression verification
-                writeBaselineTests(dir, projectRoot);
+                writeBaselineTests(dir, projectRoot, workspaceRoot);
                 if (request.recordBaseline()) {
                     // Opt-in: executes the project's own build and tests
-                    recordBaselineTestResults(dir, projectRoot, config);
+                    recordBaselineTestResults(dir, projectRoot, workspaceRoot, config);
                 } else {
                     // Default: do not run project code during init; validation establishes the baseline later
                     writeBaselineStatus(dir.resolve("baseline-test-results.json"), "not_run",
                             "Baseline tests were not run during init (use --record-baseline to run them)",
-                            projectRoot);
+                            projectRoot, workspaceRoot);
                     config.setProperty("project.baselineTestStatus", "not_run");
                 }
             }
             if (!discovery.routes().isEmpty()) {
                 config.setProperty("project.routeCount", String.valueOf(discovery.routes().size()));
                 // Record baseline route files for regression verification
-                writeBaselineRoutes(dir, discovery.routeFiles(), projectRoot);
+                writeBaselineRoutes(dir, discovery.routeFiles(), projectRoot, workspaceRoot);
             }
 
             // Interface contract files (OpenAPI, WSDL, XSD, ...) are inventoried so later stages can protect them.
@@ -682,7 +966,8 @@ public class InitService {
             List<String> contractFiles = findContractFiles(projectRoot);
             if (!contractFiles.isEmpty()) {
                 config.setProperty("project.contractFilesCount", String.valueOf(contractFiles.size()));
-                writeBaselineLines(dir.resolve("baseline-contracts.txt"), contractFiles, projectRoot);
+                writeBaselineLines(dir.resolve("baseline-contracts.txt"),
+                        fromWorkspace(workspaceRoot, projectRoot, contractFiles), workspaceRoot);
             }
 
             // Gaps the graph could not fill (e.g. routes defined in unsupported layouts): workflow must inspect source
@@ -975,50 +1260,64 @@ public class InitService {
      * @param projectRoot project root directory
      * @param config      config properties to update
      */
-    private void recordBaselineTestResults(Path camelKitDir, Path projectRoot, java.util.Properties config) {
-        Path mvnw = projectRoot.resolve("mvnw");
+    private void recordBaselineTestResults(
+            Path camelKitDir, Path projectRoot, Path workspaceRoot, java.util.Properties config) {
+        // A selected module rarely carries its own wrapper; the reactor that builds it does. Falling back to the
+        // enclosing one and selecting the module is what a developer would run by hand, and it is the difference
+        // between a recorded baseline and "Maven wrapper not found" for every nested migration.
+        Path wrapperDir = wrapperDirectory(projectRoot, workspaceRoot);
         Path baselineResultsFile = camelKitDir.resolve("baseline-test-results.json");
 
-        if (!Files.exists(mvnw)) {
-            writeBaselineStatus(baselineResultsFile, "not_run", "Maven wrapper not found", projectRoot);
+        if (wrapperDir == null) {
+            writeBaselineStatus(baselineResultsFile, "not_run", "Maven wrapper not found", projectRoot,
+                    workspaceRoot);
             config.setProperty("project.baselineTestStatus", "not_run");
             return;
         }
 
         Path output = null;
         try {
-            mvnw.toFile().setExecutable(true);
+            wrapperDir.resolve("mvnw").toFile().setExecutable(true);
             // Send output to a file so the child can never block on a full pipe buffer
             output = Files.createTempFile("camel-kit-baseline-", ".log");
             // Capture the timestamp before starting the test process so we can reject stale reports.
             Instant testStartTime = Instant.now();
-            Process testProcess = new ProcessBuilder()
-                    .command("./mvnw", "test", "-B", "-q")
-                    .directory(projectRoot.toFile())
-                    .redirectErrorStream(true)
-                    .redirectOutput(output.toFile())
-                    .start();
-
-            boolean finished = testProcess.waitFor(BASELINE_TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!finished) {
-                testProcess.destroyForcibly();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(BASELINE_TEST_TIMEOUT_SECONDS);
+            List<String> command = baselineTestCommand(wrapperDir, projectRoot);
+            int exitCode = runBaselineCommand(command, wrapperDir, output, deadline);
+            int selector = command.indexOf("-pl");
+            if (exitCode > 0 && selector >= 0) {
+                String module = command.get(selector + 1);
+                // Maven decides which profiles are active, including profiles selected by the project's wrapper.
+                // A rejected selector stops Maven before the lifecycle starts, so it is safe to run the module once.
+                if (rejectedProjectSelection(output, module)) {
+                    testStartTime = Instant.now();
+                    exitCode = runBaselineCommand(standaloneTestCommand(module), wrapperDir, output, deadline);
+                }
+            }
+            if (exitCode < 0) {
                 writeBaselineStatus(baselineResultsFile, "timeout",
-                        "Tests timed out after " + BASELINE_TEST_TIMEOUT_SECONDS + " seconds", projectRoot);
+                        "Tests timed out after " + BASELINE_TEST_TIMEOUT_SECONDS + " seconds", projectRoot,
+                        workspaceRoot);
                 config.setProperty("project.baselineTestStatus", "timeout");
                 return;
             }
 
             // Per-test outcomes and the revision they belong to: validation compares test identities, never totals.
             // Only collect reports from this invocation; stale reports are rejected.
-            var collectionResult = BaselineTestResults.collect(projectRoot, testStartTime);
+            // Reports are discovered under the selected module only, but named as the initialized workspace reads
+            // them back: validation re-runs the tests from there and compares [module:]class#method.
+            var collectionResult = BaselineTestResults.collect(projectRoot, workspaceRoot, testStartTime);
             var tests = collectionResult.outcomes();
-            int exitCode = testProcess.exitValue();
 
-            // If no fresh reports were produced, the build likely failed before tests or tests were skipped.
-            // Exit 0 with no reports is not the same as "tests passed"; it means tests did not run.
-            if (tests.isEmpty() && exitCode == 0) {
-                writeBaselineStatus(baselineResultsFile, "not_run",
-                        "Tests did not run (no reports were produced despite successful Maven exit)", projectRoot);
+            // No fresh reports means the tests did not run: nothing was there to test, the build broke before
+            // Surefire, or Maven rejected the invocation itself. None of that is evidence that the project's own
+            // tests fail, so the baseline records that the evidence is unavailable and validation establishes it.
+            if (tests.isEmpty()) {
+                writeBaselineStatus(baselineResultsFile, "not_run", exitCode == 0
+                        ? "Tests did not run (no reports were produced despite successful Maven exit)"
+                        : "Tests did not run (Maven exited " + exitCode + " before any report was produced)",
+                        projectRoot, workspaceRoot);
                 config.setProperty("project.baselineTestStatus", "not_run");
                 return;
             }
@@ -1027,19 +1326,17 @@ public class InitService {
             String reason = exitCode == 0
                     ? "All tests passed"
                     : "Tests had failures (baseline state)";
-            if (tests.isEmpty()) {
-                reason += "; no Surefire/Failsafe reports were produced, so per-test outcomes are unavailable";
-            } else if (!collectionResult.complete()) {
+            if (!collectionResult.complete()) {
                 reason += "; " + collectionResult.failedReportCount() + " report(s) could not be parsed"
                           + " (incomplete evidence, validation will report UNVERIFIED)";
             }
-            writeBaselineFile(projectRoot, baselineResultsFile,
+            writeBaselineFile(workspaceRoot, baselineResultsFile,
                     BaselineTestResults.toJson(status, reason, sourceRevision(projectRoot),
                             sourceTreeDirty(projectRoot), collectionResult.complete(), tests));
             config.setProperty("project.baselineTestStatus", status);
         } catch (Exception e) {
             writeBaselineStatus(baselineResultsFile, "not_run", "Could not execute tests: " + e.getMessage(),
-                    projectRoot);
+                    projectRoot, workspaceRoot);
             config.setProperty("project.baselineTestStatus", "not_run");
         } finally {
             if (output != null) {
@@ -1049,6 +1346,33 @@ public class InitService {
                     // temp file cleanup only
                 }
             }
+        }
+    }
+
+    /** Returns the wrapper exit code, or -1 when the baseline time budget expires. */
+    private static int runBaselineCommand(List<String> command, Path directory, Path output, long deadline)
+            throws IOException, InterruptedException {
+        if (deadline - System.nanoTime() <= 0) {
+            return -1;
+        }
+        Process process = new ProcessBuilder(command).directory(directory.toFile())
+                .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        if (process.waitFor(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+            return process.exitValue();
+        }
+        process.destroyForcibly();
+        return -1;
+    }
+
+    private static boolean rejectedProjectSelection(Path output, String module) throws IOException {
+        String diagnostic = "[ERROR] Could not find the selected project in the reactor: " + module;
+        try (var reader
+                = new BufferedReader(new InputStreamReader(Files.newInputStream(output), StandardCharsets.UTF_8))) {
+            // Look at Maven's first error. A nested build can emit the same message later in a test failure.
+            return reader.lines().filter(line -> line.startsWith("[ERROR] ")).findFirst()
+                    .map(line -> line.equals(diagnostic) || line.startsWith(diagnostic + " -> [Help ")
+                            || line.stripTrailing().equals("[ERROR] " + diagnostic + " @"))
+                    .orElse(false);
         }
     }
 
@@ -1101,10 +1425,11 @@ public class InitService {
      * Writes a baseline status that has no per-test outcomes ({@code not_run} or {@code timeout}). It carries the same
      * fields as a full baseline, with an empty test list, so validation never has to special-case it.
      */
-    private void writeBaselineStatus(Path file, String status, String reason, Path projectRoot) {
+    private void writeBaselineStatus(
+            Path file, String status, String reason, Path projectRoot, Path workspaceRoot) {
         try {
             // Error statuses (not_run, timeout) have no collection, so complete=true (no parse failures)
-            writeBaselineFile(projectRoot, file,
+            writeBaselineFile(workspaceRoot, file,
                     BaselineTestResults.toJson(status, reason, sourceRevision(projectRoot),
                             sourceTreeDirty(projectRoot), true, java.util.Map.of()));
         } catch (Exception e) {
@@ -1112,7 +1437,7 @@ public class InitService {
         }
     }
 
-    private void writeBaselineTests(Path camelKitDir, Path projectRoot) {
+    private void writeBaselineTests(Path camelKitDir, Path projectRoot, Path workspaceRoot) {
         try {
             Path testDir = projectRoot.resolve("src/test/java");
             if (!Files.isDirectory(testDir)) {
@@ -1136,7 +1461,8 @@ public class InitService {
 
             if (!testFiles.isEmpty()) {
                 Path baselineFile = camelKitDir.resolve("baseline-tests.txt");
-                writeBaselineFile(projectRoot, baselineFile, inventoryText(testFiles.stream().sorted().toList()));
+                writeBaselineFile(
+                        workspaceRoot, baselineFile, inventoryText(testFiles.stream().sorted().toList()));
             }
         } catch (Exception e) {
             // Non-fatal - baseline recording is best-effort
@@ -1151,7 +1477,8 @@ public class InitService {
      * @param routeFiles  unique route source files from discovery
      * @param projectRoot project root directory for relativizing absolute paths
      */
-    private void writeBaselineRoutes(Path camelKitDir, List<String> routeFiles, Path projectRoot) {
+    private void writeBaselineRoutes(
+            Path camelKitDir, List<String> routeFiles, Path projectRoot, Path workspaceRoot) {
         try {
             Path baselineFile = camelKitDir.resolve("baseline-routes.txt");
             List<String> relativePaths = routeFiles.stream()
@@ -1168,7 +1495,8 @@ public class InitService {
                     })
                     .sorted()
                     .toList();
-            writeBaselineFile(projectRoot, baselineFile, inventoryText(relativePaths));
+            writeBaselineFile(workspaceRoot, baselineFile,
+                    inventoryText(fromWorkspace(workspaceRoot, projectRoot, relativePaths)));
         } catch (Exception e) {
             // Non-fatal - baseline recording is best-effort
         }
@@ -1183,6 +1511,205 @@ public class InitService {
      * Lists interface contract files (OpenAPI/Swagger/AsyncAPI documents, WSDL, XSD, protobuf, Avro schemas) relative
      * to the project root, sorted. Build output and tooling directories are skipped.
      */
+    /** The nearest directory from the selected module up to the workspace that carries a Maven wrapper. */
+    private static Path wrapperDirectory(Path projectRoot, Path workspaceRoot) {
+        Path workspace = workspaceRoot.toAbsolutePath().normalize();
+        Path current = projectRoot.toAbsolutePath().normalize();
+        while (current != null) {
+            if (Files.isRegularFile(current.resolve("mvnw"))) {
+                return current;
+            }
+            if (current.equals(workspace)) {
+                return null;
+            }
+            current = current.getParent();
+            if (current != null && !current.startsWith(workspace)) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Run the module's own tests. When the wrapper belongs to an enclosing reactor that aggregates the module, the
+     * module is selected by its path with {@code -am}, so the siblings it depends on are built rather than resolved
+     * from a repository. A project that merely lives below that wrapper is built from its own POM instead: {@code -pl}
+     * only names projects in the reactor, and Maven rejects the invocation before any test runs.
+     */
+    private static List<String> baselineTestCommand(Path wrapperDir, Path projectRoot) {
+        Path wrapper = wrapperDir.toAbsolutePath().normalize();
+        Path scanned = projectRoot.toAbsolutePath().normalize();
+        if (wrapper.equals(scanned)) {
+            return List.of("./mvnw", "test", "-B", "-q");
+        }
+        String relative = wrapper.relativize(scanned).toString().replace('\\', '/');
+        if (!mayBeReactorMember(wrapper, scanned)) {
+            return standaloneTestCommand(relative);
+        }
+        return List.of("./mvnw", "test", "-B", "-q", "-pl", relative, "-am");
+    }
+
+    private static List<String> standaloneTestCommand(String module) {
+        return List.of("./mvnw", "-f", module + "/pom.xml", "test", "-B", "-q");
+    }
+
+    /** Let the wrapper resolve membership when a module declaration depends on Maven properties. */
+    private static boolean mayBeReactorMember(Path wrapperDir, Path modulePath) {
+        // The build the wrapper runs may define properties for itself in .mvn/maven.config. Those are what the
+        // wrapper would resolve a module path with, so they decide membership here too.
+        Properties overrides = configuredProperties(wrapperDir);
+        var pending = new ArrayDeque<Path>();
+        var visited = new HashSet<Path>();
+        pending.add(wrapperDir.resolve("pom.xml"));
+        while (!pending.isEmpty() && visited.size() < MAX_REACTOR_POMS) {
+            Path pom = pending.poll();
+            if (!visited.add(pom) || !Files.isRegularFile(pom)) {
+                continue;
+            }
+            Path directory = pom.getParent();
+            if (directory == null) {
+                continue;
+            }
+            if (directory.equals(modulePath)) {
+                return true;
+            }
+            for (String module : aggregatedModules(pom, overrides)) {
+                if (module != null && module.contains("${")) {
+                    return true;
+                }
+                if (module == null || module.isBlank() || Path.of(module).isAbsolute()) {
+                    continue;
+                }
+                Path candidate = directory.resolve(module).normalize();
+                pending.add(Files.isDirectory(candidate) ? candidate.resolve("pom.xml") : candidate);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The modules a POM aggregates, or nothing when it cannot be read; an unreadable POM selects no project. A
+     * declaration written as a property reference is interpolated the way the declaring POM resolves it, so a property
+     * naming some other module does not make every project look like a possible reactor member. One that is still
+     * unresolved afterwards is returned as written, and only that case is left for Maven to settle.
+     */
+    private static List<String> aggregatedModules(Path pom, Properties overrides) {
+        Model model = readPom(pom);
+        if (model == null) {
+            return List.of();
+        }
+        List<String> modules = new ArrayList<>(model.getModules());
+        model.getProfiles().forEach(profile -> modules.addAll(profile.getModules()));
+        Properties properties = declaredProperties(pom, overrides);
+        return modules.stream()
+                .map(module -> module == null ? null : MavenProperties.interpolate(module, properties::getProperty))
+                .toList();
+    }
+
+    /**
+     * The properties the declaring POM resolves its own module paths with: the overrides the build supplies on the
+     * command line, its own, those of a profile marked {@code activeByDefault}, and the same from every local parent it
+     * declares, nearest declaration winning.
+     */
+    private static Properties declaredProperties(Path pom, Properties overrides) {
+        Properties properties = new Properties();
+        properties.putAll(overrides);
+        Path file = pom;
+        var visited = new HashSet<Path>();
+        while (file != null && visited.size() < MAX_REACTOR_POMS && visited.add(file)) {
+            Model model = readPom(file);
+            if (model == null) {
+                return properties;
+            }
+            // Reverse declaration order: when two default-active profiles set the same property, the last one
+            // is what Maven leaves in the effective POM, and this walk keeps the first value it is given.
+            for (var profile : model.getProfiles().reversed()) {
+                if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
+                    profile.getProperties().forEach(properties::putIfAbsent);
+                }
+            }
+            model.getProperties().forEach(properties::putIfAbsent);
+            file = declaredParentPom(file, model.getParent());
+        }
+        return properties;
+    }
+
+    /** A project's own Maven configuration is small; anything larger is not a hand-written argument list. */
+    private static final long MAX_MAVEN_CONFIG_BYTES = 64 * 1024;
+
+    /**
+     * The {@code -Dkey=value} definitions a project supplies to its own build in {@code .mvn/maven.config}. Maven reads
+     * that file for every invocation of the wrapper, so a module path the project overrides there is the one the
+     * wrapper would build — and the one membership has to be judged by. A file that is missing, oversized or unreadable
+     * simply contributes nothing.
+     */
+    private static Properties configuredProperties(Path wrapperDir) {
+        Properties properties = new Properties();
+        Path config = wrapperDir.resolve(".mvn/maven.config");
+        try {
+            if (!Files.isRegularFile(config) || Files.size(config) > MAX_MAVEN_CONFIG_BYTES) {
+                return properties;
+            }
+            for (String argument : Files.readString(config, StandardCharsets.UTF_8).split("\\s+")) {
+                String definition = argument.startsWith("-D")
+                        ? argument.substring(2)
+                        : argument.startsWith("--define=") ? argument.substring("--define=".length()) : null;
+                if (definition == null) {
+                    continue;
+                }
+                int equals = definition.indexOf('=');
+                // A bare -Dflag is defined as "true", the same value Maven gives it.
+                properties.setProperty(
+                        equals < 0 ? definition : definition.substring(0, equals),
+                        equals < 0 ? "true" : definition.substring(equals + 1));
+            }
+        } catch (Exception e) {
+            return new Properties();
+        }
+        return properties;
+    }
+
+    /** The POM a parent declaration points at, defaulting to {@code ../pom.xml} as the Maven model does. */
+    private static Path declaredParentPom(Path pom, org.apache.maven.model.Parent parent) {
+        if (parent == null) {
+            return null;
+        }
+        String relative = parent.getRelativePath();
+        if (relative == null || relative.isBlank()) {
+            return null;
+        }
+        Path declared = Path.of(relative);
+        if (declared.isAbsolute()) {
+            return null;
+        }
+        Path candidate = pom.resolveSibling(declared).normalize();
+        return Files.isDirectory(candidate) ? candidate.resolve("pom.xml") : candidate;
+    }
+
+    /** One POM read as Maven's model, or null when it is missing or cannot be parsed. */
+    private static Model readPom(Path pom) {
+        try (var reader = Files.newBufferedReader(pom, StandardCharsets.UTF_8)) {
+            return new MavenXpp3Reader().read(reader);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Inventory entries as the workspace reads them back. The scan is rooted at the module the graph was scoped to, but
+     * validation resolves these paths against the initialized workspace, so a module-relative entry would name a file
+     * that is not there and a change to it would go unnoticed.
+     */
+    private static List<String> fromWorkspace(Path workspaceRoot, Path projectRoot, List<String> entries) {
+        Path workspace = workspaceRoot.toAbsolutePath().normalize();
+        Path scanned = projectRoot.toAbsolutePath().normalize();
+        if (!scanned.startsWith(workspace) || scanned.equals(workspace)) {
+            return entries;
+        }
+        String prefix = workspace.relativize(scanned).toString().replace('\\', '/');
+        return entries.stream().map(entry -> prefix + "/" + entry).toList();
+    }
+
     private List<String> findContractFiles(Path projectRoot) {
         try (var paths = Files.walk(projectRoot)) {
             return paths.filter(Files::isRegularFile)
@@ -1209,8 +1736,12 @@ public class InitService {
      * root (no symbolic-link redirection) and replaced atomically (a hard link to an outside file is never written
      * through).
      */
-    private void writeBaselineFile(Path projectRoot, Path file, String content) throws IOException {
-        org.apache.camel.kit.util.ConfinedPaths.requirePath(projectRoot, file);
+    /**
+     * The confinement root is the initialized workspace, not the directory being scanned. For a migration the two
+     * differ: the inventory describes a nested module while the file itself always belongs to the workspace.
+     */
+    private void writeBaselineFile(Path workspaceRoot, Path file, String content) throws IOException {
+        org.apache.camel.kit.util.ConfinedPaths.requirePath(workspaceRoot, file);
         AtomicFileWriter.write(file, content);
     }
 
@@ -1222,9 +1753,9 @@ public class InitService {
         return lines.isEmpty() ? "" : String.join("\n", lines) + "\n";
     }
 
-    private void writeBaselineLines(Path file, List<String> lines, Path projectRoot) {
+    private void writeBaselineLines(Path file, List<String> lines, Path workspaceRoot) {
         try {
-            writeBaselineFile(projectRoot, file, inventoryText(lines));
+            writeBaselineFile(workspaceRoot, file, inventoryText(lines));
         } catch (Exception e) {
             // Non-fatal - baseline recording is best-effort
         }

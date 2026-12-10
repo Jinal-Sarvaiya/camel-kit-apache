@@ -1,0 +1,45 @@
+id: mule
+schema: 1
+guides:
+  - guides/mulesoft-phase1.md
+  - guides/mulesoft-phase2.md
+  - guides/mule-component-mapping.md
+  - guides/mule-dataweave-conversion.md
+  - guides/datamapper-migrate.md
+migrationPhases:
+  - step: A1
+    guide: guides/mulesoft-phase1.md
+    sharedGuide: guides/mule-component-mapping.md
+    tokens: "3.5K"
+    when: MuleSoft detected
+  - step: A2
+    guide: guides/mulesoft-phase2.md
+    sharedGuide: guides/mule-dataweave-conversion.md
+    tokens: "4K"
+    when: MuleSoft detected
+  - step: A2
+    guide: guides/mulesoft-phase2.md
+    sharedGuide: shared/datamapper-canonicalize.md
+    tokens: "1.2K"
+    when: MuleSoft with DataMapper
+  - step: A2
+    guide: guides/mulesoft-phase2.md
+    sharedGuide: guides/datamapper-migrate.md
+    tokens: "2.4K"
+    when: MuleSoft with DataMapper
+add:
+  provider/mule-xml:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.parser.MigrationParser
+      implementation: org.apache.camel.kit.graph.parser.MuleXmlFlowParser
+  provider/mule-dataweave:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.parser.MigrationParser
+      implementation: org.apache.camel.kit.graph.parser.DataWeaveParser
+  provider/mule:
+    contract: 1
+    provider:
+      service: org.apache.camel.kit.graph.model.GraphTypeAdapter
+      implementation: org.apache.camel.kit.graph.adapter.mule.MuleGraphAdapter

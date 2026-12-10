@@ -8,6 +8,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -62,6 +63,12 @@ class CodexCliSmokeTest {
         assertFalse(prompt.combined().contains("Ignoring malformed agent role definition"),
                 "Codex rejected a generated custom agent definition");
 
+        // `codex mcp list` reports the CLI home config, not repository-scoped MCP tables.
+        // Feed it the generated tables in that supported scope to verify Codex parses them.
+        Files.writeString(
+                codexHome.resolve("config.toml"),
+                System.lineSeparator() + Files.readString(workspace.resolve(".codex/config.toml")),
+                StandardOpenOption.APPEND);
         CommandResult mcp = runCodex(
                 List.of("codex", "-C", workspace.toString(), "mcp", "list", "--json"),
                 workspace,
@@ -87,6 +94,7 @@ class CodexCliSmokeTest {
         // The app-server has no role-list endpoint, so a duplicate-valid control proves that thread startup
         // parsed the generated role name while every other generated role remained valid.
         discoverSkills(workspace, environment, true);
+
     }
 
     private void generateWorkspace(Path workspace, Map<String, String> environment) throws Exception {
@@ -110,7 +118,7 @@ class CodexCliSmokeTest {
     private Path configureIsolatedCodexHome(Path workspace) throws IOException {
         Path home = Files.createDirectories(tempDir.resolve("home"));
         Path codexHome = Files.createDirectories(home.resolve(".codex"));
-        String trustedPath = workspace.toAbsolutePath().normalize().toString().replace("\\", "\\\\");
+        String trustedPath = workspace.toRealPath().toString().replace("\\", "\\\\");
         Files.writeString(codexHome.resolve("config.toml"), String.format(Locale.ROOT, """
                 # Discovery needs no login shell. A background snapshot can outlive the isolated home.
                 [features]
@@ -142,50 +150,59 @@ class CodexCliSmokeTest {
                 workspace,
                 environment);
         Process process = builder.start();
-        StringBuffer stdout = new StringBuffer();
-        LinkedBlockingQueue<String> lines = new LinkedBlockingQueue<>();
-        CompletableFuture<Void> stdoutReader = CompletableFuture.runAsync(() -> readLines(process, stdout, lines));
-        CompletableFuture<String> stderrReader = readAsync(process.getErrorStream());
+        try {
+            StringBuffer stdout = new StringBuffer();
+            LinkedBlockingQueue<String> lines = new LinkedBlockingQueue<>();
+            CompletableFuture<Void> stdoutReader = CompletableFuture.runAsync(() -> readLines(process, stdout, lines));
+            CompletableFuture<String> stderrReader = readAsync(process.getErrorStream());
 
-        try (OutputStreamWriter writer = new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8)) {
-            writeRequest(writer,
-                    "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"camel-kit-smoke\",\"version\":\"1\"}}}");
-            awaitResponse(lines, 1, stdout, stderrReader, process);
+            try (OutputStreamWriter writer
+                    = new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8)) {
+                writeRequest(writer,
+                        "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"camel-kit-smoke\",\"version\":\"1\"}}}");
+                awaitResponse(lines, 1, stdout, stderrReader, process);
 
-            writeRequest(writer, "{\"method\":\"initialized\"}");
-            writeRequest(writer,
-                    "{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\""
-                                 + jsonEscape(workspace.toString()) + "\",\"ephemeral\":true}}");
-            JsonNode thread = awaitResponse(lines, 2, stdout, stderrReader, process);
-            assertFalse(thread.has("error"), "Codex app-server could not start an isolated thread");
+                writeRequest(writer, "{\"method\":\"initialized\"}");
+                writeRequest(writer,
+                        "{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\""
+                                     + jsonEscape(workspace.toString()) + "\",\"ephemeral\":true}}");
+                JsonNode thread = awaitResponse(lines, 2, stdout, stderrReader, process);
+                assertFalse(thread.has("error"), "Codex app-server could not start an isolated thread");
 
-            writeRequest(writer,
-                    "{\"id\":3,\"method\":\"skills/list\",\"params\":{\"cwds\":[\""
-                                 + jsonEscape(workspace.toString()) + "\"],\"forceReload\":true}}");
-            JsonNode response = awaitResponse(lines, 3, stdout, stderrReader, process);
-            assertFalse(response.has("error"), "Codex app-server could not list repository skills");
+                writeRequest(writer,
+                        "{\"id\":3,\"method\":\"skills/list\",\"params\":{\"cwds\":[\""
+                                     + jsonEscape(workspace.toString()) + "\"],\"forceReload\":true}}");
+                JsonNode response = awaitResponse(lines, 3, stdout, stderrReader, process);
+                assertFalse(response.has("error"), "Codex app-server could not list repository skills");
 
-            writer.close();
-            assertTrue(process.waitFor(TIMEOUT.toSeconds(), TimeUnit.SECONDS),
-                    "Codex app-server did not exit after stdin closed");
-            stdoutReader.join();
-            String stderr = stderrReader.join();
-            assertEquals(0, process.exitValue(), "Codex app-server exited unsuccessfully");
-            assertEquals(expectMalformedAgentWarning,
-                    stderr.contains("Ignoring malformed agent role definition"),
-                    expectMalformedAgentWarning
-                            ? "Codex did not inspect project custom-agent definitions"
-                            : "Codex rejected a generated custom agent definition");
-            if (expectMalformedAgentWarning) {
-                assertTrue(stderr.contains("duplicate agent role name `camel_implementer`"),
-                        "Codex did not parse the generated custom-agent role name");
-                assertEquals(1,
-                        stderr.lines()
-                                .filter(line -> line.contains("Ignoring malformed agent role definition"))
-                                .count(),
-                        "Codex rejected another generated custom-agent definition");
+                writer.close();
+                assertTrue(process.waitFor(TIMEOUT.toSeconds(), TimeUnit.SECONDS),
+                        "Codex app-server did not exit after stdin closed");
+                stdoutReader.join();
+                String stderr = stderrReader.join();
+                assertEquals(0, process.exitValue(), "Codex app-server exited unsuccessfully");
+                assertEquals(expectMalformedAgentWarning,
+                        stderr.contains("Ignoring malformed agent role definition"),
+                        expectMalformedAgentWarning
+                                ? "Codex did not inspect project custom-agent definitions\nstdout:\n" + stdout
+                                  + "\nstderr:\n" + stderr
+                                : "Codex rejected a generated custom agent definition");
+                if (expectMalformedAgentWarning) {
+                    assertTrue(stderr.contains("duplicate agent role name `camel_implementer`"),
+                            "Codex did not parse the generated custom-agent role name");
+                    assertEquals(1,
+                            stderr.lines()
+                                    .filter(line -> line.contains("Ignoring malformed agent role definition"))
+                                    .count(),
+                            "Codex rejected another generated custom-agent definition");
+                }
+                return response.path("result");
             }
-            return response.path("result");
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
         }
     }
 

@@ -161,6 +161,12 @@ otherwise unauthorized action is genuinely required, return `NEEDS_USER_CONFIRMA
 
 **Check `.camel-kit/config.properties` for `project.type=existing`.** Apply source version locks only when adding to the existing application. For a migration plan use the approved destination.
 
+For a plan handed off by `camel-migrate`, read `project.sourcePlatform` and `project.sourcePath` from
+`.camel-kit/config.properties` when the current request reuses that initialized migration. Treat the saved family as the
+source classification and the saved path as the canonical source boundary for discovery and affected-source planning;
+do not widen it to the workspace root. An explicitly supplied source or a different migration request in the current
+invocation takes precedence and must not inherit the saved selection.
+
 If this is an existing project, enforce these additional constraints during planning:
 
 ### Step 1: Load Discovered Constraints
@@ -169,6 +175,8 @@ If this is an existing project, enforce these additional constraints during plan
 
 ```properties
 project.type=existing              # Confirms existing project mode
+project.sourcePlatform=mule         # Present when init selected a migration family
+project.sourcePath=legacy           # Canonical migration source boundary, relative to the workspace root
 project.camelVersion=4.8.0         # LOCKED - cannot upgrade
 project.detectedCamelVersion=4.8.0 # Original detected version
 project.runtime=spring-boot        # LOCKED - cannot change

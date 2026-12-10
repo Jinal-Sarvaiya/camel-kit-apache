@@ -76,9 +76,29 @@ class VerifyPlugin {
             if (!graph.successful() || !graph.graph().hasNode("mule-flow:order-ingestion-flow")) {
                 throw new AssertionError("Packaged Mule parser did not recognize the orders fixture");
             }
+            // An explicit migration goes through the pack registry. The context class loader set above is the
+            // host's, as it is when the Camel CLI runs an installed plugin, so a registry that looked the
+            // providers up there would report no packs and the command would refuse a platform it actually ships.
+            var registered = org.apache.camel.kit.packs.MigrationPackRegistry.getAllPacks().stream()
+                    .map(org.apache.camel.kit.packs.MigrationPack::packId).sorted().toList();
+            if (!registered.contains("mule")) {
+                throw new AssertionError("Packaged migration packs are not visible to the registry: " + registered);
+            }
+            var scoped = MigrationParsers.newGraphBuilder(catalog, null, "mule")
+                    .buildWithDiagnostics(Path.of(args[0]));
+            if (!scoped.successful() || !scoped.graph().hasNode("mule-flow:order-ingestion-flow")) {
+                throw new AssertionError("Explicit Mule migration produced no graph: " + scoped.failureSummary());
+            }
             if ((standard || bindings.containsKey("provider/mule"))
                     && catalog.graphTypes().requireAdapter("mule").summarize(graph.graph()).isEmpty()) {
                 throw new AssertionError("Packaged Mule adapter did not summarize the orders fixture");
+            }
+            if (standard || bindings.containsKey("provider/mule-dataweave")) {
+                var dataWeave = MigrationParsers.newGraphBuilder("mule-dataweave")
+                        .buildWithDiagnostics(Path.of(args[0]));
+                if (!dataWeave.successful() || !dataWeave.graph().hasNode("dataweave:transform-order.dwl")) {
+                    throw new AssertionError("Packaged Mule DataWeave parser did not recognize the standalone script");
+                }
             }
         }
     }

@@ -58,7 +58,8 @@ class InitServiceTest {
         String config = Files.readString(targetDir.resolve(".camel-kit/config.properties"));
         assertTrue(config.contains("project.name=orders"));
         assertTrue(config.contains("agent.name=bob2"));
-        assertTrue(config.contains("project.sourcePlatform=mulesoft"));
+        assertTrue(config.contains("project.sourcePlatform=mule"));
+        assertTrue(config.contains("project.sourcePath=."));
         assertTrue(config.contains("citrus.version=5.0.1"));
         assertTrue(config.contains("citrus.mcp.enabled=false"));
         assertFalse(config.contains("citrus.mcp.version="));
@@ -1384,12 +1385,42 @@ class InitServiceTest {
     @EnabledOnOs({OS.LINUX, OS.MAC})
     void recordBaselineRecordsFailedWhenTheProjectTestsFail() throws Exception {
         Path targetDir = projectWithFakeWrapper("baseline-fail", 1);
+        // The wrapper reports the failure the way Maven does: a failing test, then a non-zero exit.
+        Files.writeString(targetDir.resolve("mvnw"), """
+                #!/bin/sh
+                touch mvnw-was-run
+                mkdir -p target/surefire-reports
+                cat > target/surefire-reports/TEST-com.example.FailTest.xml <<'XML'
+                <testsuite name="com.example.FailTest" tests="1">
+                  <testcase classname="com.example.FailTest" name="failsTest">
+                    <failure message="boom" type="AssertionError"/>
+                  </testcase>
+                </testsuite>
+                XML
+                exit 1
+                """);
+        targetDir.resolve("mvnw").toFile().setExecutable(true);
 
         new InitService().initialize(recordingBaselineRequest(targetDir));
 
         assertEquals("failed", loadConfig(targetDir).getProperty("project.baselineTestStatus"));
         assertTrue(Files.readString(targetDir.resolve(".camel-kit/baseline-test-results.json"))
                 .contains("\"status\" : \"failed\""));
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void recordBaselineRecordsNotRunWhenTheBuildFailsBeforeAnyTest() throws Exception {
+        // A build that breaks before Surefire — a compile error, or Maven refusing the invocation itself — says
+        // nothing about the project's own tests. Recording "failed" would assert a failing baseline nobody saw.
+        Path targetDir = projectWithFakeWrapper("baseline-no-reports", 1);
+
+        new InitService().initialize(recordingBaselineRequest(targetDir));
+
+        assertEquals("not_run", loadConfig(targetDir).getProperty("project.baselineTestStatus"));
+        String results = Files.readString(targetDir.resolve(".camel-kit/baseline-test-results.json"));
+        assertTrue(results.contains("\"status\" : \"not_run\""), results);
+        assertTrue(results.contains("\"testCount\" : 0"), results);
     }
 
     @Test
@@ -1912,7 +1943,32 @@ class InitServiceTest {
                               + "<artifactId>camel-timer-starter</artifactId></dependency></dependencies></project>"));
         service.initialize(request);
         assertNull(loadConfig(project).getProperty("project.camelVersion"));
+        assertEquals("true", loadConfig(project).getProperty("project.needsResolvedCore"),
+                "A starter's platform version must not be recorded as the Camel core version");
         assertNull(loadConfig(project).getProperty("project.catalogBom"));
+    }
+
+    @Test
+    void springBootStarterVersionDoesNotReplaceDifferentCamelCoreVersion() throws Exception {
+        Path project = Files.createDirectories(tempDir.resolve("different-starter-and-core-versions"));
+        Files.writeString(project.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                  <artifactId>app</artifactId><version>1</version>
+                  <dependencies>
+                    <dependency><groupId>org.apache.camel.springboot</groupId>
+                      <artifactId>camel-timer-starter</artifactId><version>4.14.4.redhat-00010</version></dependency>
+                    <dependency><groupId>org.apache.camel</groupId>
+                      <artifactId>camel-core-engine</artifactId><version>4.14.4.redhat-00008</version></dependency>
+                  </dependencies>
+                </project>
+                """);
+
+        new InitService().initialize(
+                requestForExistingProject(project, "claude", InitProgress.noop(), InitReporter.noop()));
+
+        Properties config = loadConfig(project);
+        assertEquals("4.14.4.redhat-00008", config.getProperty("project.camelVersion"));
+        assertFalse(config.containsKey("project.needsResolvedCore"));
     }
 
     private static String minimalCamelPom(String camelVersion) {

@@ -573,8 +573,9 @@ violation warrants coordinated disclosure and a CVE; **hardening** means it is f
    POM declares and the modules an aggregator declares, unconditionally or in a profile marked
    `activeByDefault` — up to 64 of them, following only a relative `<relativePath>` or `<module>` and only
    to regular files named `pom.xml`. A `<module>` written as a property reference is interpolated against
-   the declaring POM's properties, including those it inherits and those a default-active profile supplies,
-   and one that stays unresolved is not followed. Each is checked against the same
+   the declaring POM's properties, including those it inherits and those a default-active profile supplies —
+   the last profile to set one wins, as in Maven's effective POM — and one that stays unresolved is not
+   followed. Each is checked against the same
    link and
    confinement rules, against the enclosing root rather than the narrowed scope, so nothing outside a
    directory the operator already selected is read, and an unreadable one is skipped rather than failing

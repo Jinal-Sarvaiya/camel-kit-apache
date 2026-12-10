@@ -824,6 +824,44 @@ class PomParserTest {
         return workspace;
     }
 
+    @Test
+    void theLastDefaultProfileToSetAPropertyIsTheOneMavenLeavesInTheEffectivePom(@TempDir Path root)
+            throws Exception {
+        // Two profiles are active by default and both set the same property. Maven applies them in declaration
+        // order, so the later one wins; reading them the other way round silently inverts the managed scope.
+        assertEquals("test", profileOrderedScope(root.resolve("compile-then-test"), "compile", "test"));
+        assertEquals("compile", profileOrderedScope(root.resolve("test-then-compile"), "test", "compile"));
+    }
+
+    /**
+     * The scope billing ends up with when the reactor parent manages it as {@code ${orders.scope}} and two
+     * default-active profiles set that property in turn.
+     */
+    private static String profileOrderedScope(Path project, String firstProfile, String secondProfile)
+            throws Exception {
+        Files.createDirectories(project);
+        Files.writeString(project.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                  <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                  <modules><module>orders</module><module>billing</module></modules>
+                  <profiles>
+                    <profile><id>first</id>
+                      <activation><activeByDefault>true</activeByDefault></activation>
+                      <properties><orders.scope>FIRST_PLACEHOLDER</orders.scope></properties></profile>
+                    <profile><id>second</id>
+                      <activation><activeByDefault>true</activeByDefault></activation>
+                      <properties><orders.scope>SECOND_PLACEHOLDER</orders.scope></properties></profile>
+                  </profiles>
+                  <dependencyManagement><dependencies><dependency><groupId>example</groupId>
+                    <artifactId>orders</artifactId><version>1</version><scope>${orders.scope}</scope>
+                  </dependency></dependencies></dependencyManagement>
+                </project>
+                """.replace("FIRST_PLACEHOLDER", firstProfile).replace("SECOND_PLACEHOLDER", secondProfile));
+        writeChildModule(project.resolve("orders"), "orders", "");
+        writeChildModule(project.resolve("billing"), "billing", "");
+        return siblingEdgeScope(project);
+    }
+
     /** The scope billing records for orders when billing alone is scanned, resolved against the whole reactor. */
     private static String scopedSiblingEdgeScope(Path reactor) {
         ProjectGraph discovered = new ProjectGraph();

@@ -329,8 +329,10 @@ public class PomParser implements GraphParser {
         Model model = models.get(file);
         while (model != null && visited.add(file)) {
             // Maven applies a default-active profile's properties over the POM's own, and a child's over its
-            // parent's. The walk is child-first and keeps the first value it sees, so profiles go in first.
-            for (var profile : model.getProfiles()) {
+            // parent's. The walk is child-first and keeps the first value it sees, so profiles go in first —
+            // and in reverse declaration order, because the last profile to set a property is the one Maven
+            // leaves in the effective POM.
+            for (var profile : model.getProfiles().reversed()) {
                 if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
                     profile.getProperties().forEach(properties::putIfAbsent);
                 }

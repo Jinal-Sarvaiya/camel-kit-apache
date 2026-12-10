@@ -1081,16 +1081,40 @@ class InitCommandTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
+    void propertyModuleBaselineUsesTheReactorOnceEvenWhenTestsFail(@TempDir Path tempDir) throws Exception {
+        Path workspace = writeScopeInheritingReactor(tempDir.resolve("property-module"), "<scope>test</scope>", "");
+        Path pom = workspace.resolve("pom.xml");
+        Files.writeString(pom,
+                Files.readString(pom).replace("<module>reporting</module>", "<module>${app.dir}</module>")
+                        .replace("<properties>", "<properties><app.dir>reporting</app.dir>"));
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), false);
+        Path wrapper = workspace.resolve("mvnw");
+        Files.writeString(wrapper, Files.readString(wrapper)
+                .replace("name=\"billingBaseline\"/>", "name=\"billingBaseline\"><failure/></testcase>")
+                .replace("exit 0", "exit 1"));
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+        assertEquals(List.of("test -B -q -pl reporting -am"), Files.readAllLines(invocation));
+        assertEquals("failed", baselineResults(workspace).path("tests")
+                .path("reporting:example.BillingTest#billingBaseline").path("status").asText());
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void baselineUsesTheReactorWhenTheModuleProfileIsActive(@TempDir Path tempDir) throws Exception {
         for (boolean active : List.of(true, false)) {
             Path workspace = writeApplicationBesideReactor(tempDir.resolve("profile-" + active));
             Path pom = workspace.resolve("pom.xml");
-            Files.writeString(pom, Files.readString(pom).replace("</project>", """
+            Files.writeString(pom, Files.readString(pom).replace("</project>", String.format(Locale.ROOT, """
                     <profiles><profile><id>reporting-app</id>
                       <activation><activeByDefault>%s</activeByDefault></activation>
                       <modules><module>reporting</module></modules>
                     </profile></profiles></project>
-                    """.formatted(active)));
+                    """, active)));
             Path invocation = workspace.resolve("mvnw-invocation.txt");
             writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"),
                     !active);
@@ -1245,6 +1269,40 @@ class InitCommandTest {
     }
 
     @Test
+    void scopedGraphResolvesSiblingBomOnlyForReactorMembers(@TempDir Path tempDir) throws Exception {
+        for (boolean member : List.of(true, false)) {
+            Path reactor = writeBomImportingReactor(tempDir.resolve("member-" + member), false, "test");
+            Files.delete(reactor.resolve("reporting/src/test/java/example/BillingTest.java"));
+            Path pom = reactor.resolve("pom.xml");
+            Files.writeString(pom, Files.readString(pom)
+                    .replace("<module>bom</module>", "<module>${bom.dir}</module>")
+                    .replace("<module>reporting</module>", member ? "<module>${app.dir}</module>" : "")
+                    .replace("<properties>", "<properties><bom.dir>bom</bom.dir><app.dir>reporting</app.dir>"));
+
+            Properties config = configAfterInit(reactor);
+            assertEquals("reporting", config.getProperty("project.sourcePath"));
+            String expectedScope = member ? "test" : "compile";
+            assertEquals(expectedScope, scopeOnPersistedSiblingEdge(reactor));
+            assertEquals(Boolean.toString(member), config.getProperty("project.hasTests"));
+            regenerateSavedGraph(reactor);
+            assertEquals(expectedScope, scopeOnPersistedSiblingEdge(reactor));
+        }
+    }
+
+    @Test
+    void aNonMemberStillInheritsItsDeclaredParentsManagement(@TempDir Path tempDir) throws Exception {
+        Path reactor = writeScopeInheritingReactor(tempDir.resolve("parent-only"), "<scope>test</scope>", "");
+        Path pom = reactor.resolve("pom.xml");
+        Files.writeString(pom, Files.readString(pom).replace("<module>reporting</module>", ""));
+        Files.delete(reactor.resolve("reporting/src/test/java/example/BillingTest.java"));
+
+        assertEquals("true", configAfterInit(reactor).getProperty("project.hasTests"));
+        assertEquals("test", scopeOnPersistedSiblingEdge(reactor));
+        regenerateSavedGraph(reactor);
+        assertEquals("test", scopeOnPersistedSiblingEdge(reactor));
+    }
+
+    @Test
     void scopedGraphUsesBomFromDefaultProfileModules(@TempDir Path tempDir) throws Exception {
         for (boolean activeByDefault : List.of(true, false)) {
             Path reactor = writeBomImportingReactor(tempDir.resolve("profile-" + activeByDefault), false, "test");
@@ -1252,12 +1310,12 @@ class InitCommandTest {
             Files.delete(reactor.resolve("reporting/src/test/java/example/BillingTest.java"));
             Path pom = reactor.resolve("pom.xml");
             Files.writeString(pom, Files.readString(pom).replace("<module>bom</module>", "")
-                    .replace("</project>", """
+                    .replace("</project>", String.format(Locale.ROOT, """
                             <profiles><profile><id>local-bom</id>
                               <activation><activeByDefault>%s</activeByDefault></activation>
                               <modules><module>bom</module></modules>
                             </profile></profiles></project>
-                            """.formatted(activeByDefault)));
+                            """, activeByDefault)));
 
             Properties config = configAfterInit(reactor);
             assertEquals("reporting", config.getProperty("project.sourcePath"));

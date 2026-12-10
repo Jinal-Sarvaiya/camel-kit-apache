@@ -9,6 +9,7 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -56,6 +57,7 @@ import org.apache.camel.kit.graph.parser.MavenProperties;
 import org.apache.camel.kit.packs.MigrationPackRegistry;
 import org.apache.camel.kit.packs.MigrationPackSelector;
 import org.apache.camel.kit.util.ConfinedPaths;
+import org.apache.camel.kit.util.ProcessRunner;
 import org.apache.camel.kit.util.TemplateUtils;
 import org.apache.camel.kit.workflow.MigrationParsers;
 import org.apache.camel.kit.workflow.SkillCatalog;
@@ -1285,6 +1287,14 @@ public class InitService {
             Instant testStartTime = Instant.now();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(BASELINE_TEST_TIMEOUT_SECONDS);
             List<String> command = baselineTestCommand(wrapperDir, projectRoot);
+            if (Thread.currentThread().isInterrupted()) {
+                // Cancelled while deciding the command — asking the wrapper its version can take a download.
+                // Starting a test build now would outlive the request that asked for it.
+                writeBaselineStatus(baselineResultsFile, "not_run", "Baseline capture was cancelled", projectRoot,
+                        workspaceRoot);
+                config.setProperty("project.baselineTestStatus", "not_run");
+                return;
+            }
             int exitCode = runBaselineCommand(command, wrapperDir, output, deadline);
             int selector = command.indexOf("-pl");
             if (exitCode > 0 && selector >= 0) {
@@ -1557,10 +1567,10 @@ public class InitService {
     /**
      * Let the wrapper resolve membership when a module declaration depends on Maven properties. The build the wrapper
      * runs may define those properties for itself in {@code .mvn/maven.config}, and how that file is read depends on
-     * the wrapper's own Maven version. When the wrapper does not say which version it is, no reading is guessed: a
-     * module that either reading makes a member is treated as one, and Maven settles it — it rejects a {@code -pl} for
-     * a project outside the reactor, and {@link #rejectedProjectSelection} falls back to the module's own POM. Guessing
-     * wrong in the other direction would silently lose the sibling the test needs.
+     * the wrapper's own Maven version. When its distribution does not name that version, the candidate readings are
+     * compared: agreement needs no decision, and on disagreement the wrapper itself is asked what it is. Only a wrapper
+     * that cannot answer leaves Kit to choose, and then it chooses the reading that invents no override, because either
+     * guess loses somebody a baseline the wrapper itself would have produced.
      */
     private static boolean mayBeReactorMember(Path wrapperDir, Path modulePath) {
         List<MavenConfigSyntax> candidates = configSyntaxCandidates(wrapperDir);
@@ -1581,47 +1591,47 @@ public class InitService {
         return member;
     }
 
-    /** The version the wrapper reports, which is the only authority when its distribution name does not say. */
-    private static final java.util.regex.Pattern REPORTED_MAVEN_VERSION
+    /** The banner a wrapper normally prints: {@code Apache Maven 3.10.2 (...)}. */
+    private static final java.util.regex.Pattern REPORTED_MAVEN_BANNER
             = java.util.regex.Pattern.compile("Apache Maven (\\d+)\\.(\\d+)(?:\\.(\\d+))?");
+
+    /**
+     * What a quiet wrapper prints instead: the whole line is the version. A project whose {@code maven.config} carries
+     * {@code -q} gets exactly that from its own {@code --version}, and it is still the answer.
+     */
+    private static final java.util.regex.Pattern REPORTED_MAVEN_VERSION_ONLY
+            = java.util.regex.Pattern.compile("(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:-[\\w.]+)?");
 
     /** A wrapper that has to download its distribution first still has to answer within this budget. */
     private static final long WRAPPER_VERSION_TIMEOUT_SECONDS = 300;
 
-    /** Asks the wrapper for its own version. Read-only: {@code --version} builds nothing and reads no reactor. */
+    /**
+     * Asks the wrapper for its own version. Read-only: {@code --version} builds nothing and reads no reactor, and it
+     * answers even in a checkout that is missing a module. {@link ProcessRunner} stops the probe and its children on
+     * timeout or interruption and preserves the interrupt, so a cancelled init leaves no Maven behind and never goes on
+     * to start a test build.
+     */
     private static Optional<MavenConfigSyntax> syntaxReportedByWrapper(Path wrapperDir) {
-        Path wrapper = wrapperDir.resolve("mvnw");
-        Path output = null;
-        try {
-            if (!Files.isRegularFile(wrapper)) {
-                return Optional.empty();
-            }
-            output = Files.createTempFile("camel-kit-mvn-version-", ".out");
-            Process process = new ProcessBuilder(List.of("./mvnw", "--version"))
-                    .directory(wrapperDir.toFile())
-                    .redirectErrorStream(true)
-                    .redirectOutput(output.toFile())
-                    .start();
-            if (!process.waitFor(WRAPPER_VERSION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                return Optional.empty();
-            }
-            if (process.exitValue() != 0) {
-                return Optional.empty();
-            }
-            var reported = REPORTED_MAVEN_VERSION.matcher(Files.readString(output, StandardCharsets.UTF_8));
-            return reported.find() ? Optional.of(syntaxOf(versionOf(reported))) : Optional.empty();
-        } catch (Exception e) {
+        if (!Files.isRegularFile(wrapperDir.resolve("mvnw"))) {
             return Optional.empty();
-        } finally {
-            if (output != null) {
-                try {
-                    Files.deleteIfExists(output);
-                } catch (IOException ignored) {
-                    // temp file cleanup only
-                }
+        }
+        ProcessRunner.Result probe = ProcessRunner.run(
+                wrapperDir, Duration.ofSeconds(WRAPPER_VERSION_TIMEOUT_SECONDS), "./mvnw", "--version");
+        if (!probe.succeeded()) {
+            return Optional.empty();
+        }
+        for (String line : probe.output().split("\\R")) {
+            var banner = REPORTED_MAVEN_BANNER.matcher(line);
+            if (banner.find()) {
+                return Optional.of(syntaxOf(versionOf(banner)));
+            }
+            // Only a line that is nothing but a version: a stray number elsewhere in the output is not an answer.
+            var bare = REPORTED_MAVEN_VERSION_ONLY.matcher(line.strip());
+            if (bare.matches()) {
+                return Optional.of(syntaxOf(versionOf(bare)));
             }
         }
+        return Optional.empty();
     }
 
     /** Whether the reactor the wrapper builds, read with these overrides, reaches the module. */
@@ -1757,12 +1767,10 @@ public class InitService {
                     continue;
                 }
                 if (awaitingDefinition) {
+                    // Whatever follows is the definition, dash and all: -my.property=true is a property Maven
+                    // accepts. A leading dash cannot tell a valid name from an option Maven would refuse, so a
+                    // file Maven refuses is left for Maven to refuse — it reports the parse error and no test runs.
                     awaitingDefinition = false;
-                    if (argument.startsWith("-")) {
-                        // Maven will not take another option as a definition: it stops with "Missing argument for
-                        // option: D" and runs nothing, so this file supplies no override at all.
-                        return new Properties();
-                    }
                     define(properties, argument);
                 } else if (argument.equals("-D") || argument.equals("--define")) {
                     awaitingDefinition = true;

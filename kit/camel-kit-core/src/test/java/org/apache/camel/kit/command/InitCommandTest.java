@@ -1506,9 +1506,18 @@ class InitCommandTest {
         Path invocation = workspace.resolve("mvnw-invocation.txt");
         Path probePid = workspace.resolve("version-probe.pid");
         // --version blocks until it is killed, which is how a wrapper downloading its distribution behaves.
+        // The pid is published by rename: a reader that waits only for the file to exist would otherwise be
+        // able to open it after the shell created it and before the echo had written anything into it.
         Files.writeString(workspace.resolve("mvnw"), """
                 #!/bin/sh
-                case "$1" in --version) echo $$ > 'PID_PLACEHOLDER'; sleep 120; exit 0 ;; esac
+                case "$1" in
+                    --version)
+                        echo $$ > 'PID_PLACEHOLDER.tmp'
+                        mv 'PID_PLACEHOLDER.tmp' 'PID_PLACEHOLDER'
+                        sleep 120
+                        exit 0
+                        ;;
+                esac
                 { echo 'INVOCATION_MARKER'; printf '%s\\n' "$@"; } >> 'INVOCATION_PLACEHOLDER'
                 exit 0
                 """
@@ -1521,8 +1530,18 @@ class InitCommandTest {
         InitCommand command = initCommand(workspace, printer);
         command.recordBaseline = true;
         var executor = java.util.concurrent.Executors.newSingleThreadExecutor();
+        // Read on the worker itself, before anything else can interrupt that thread again.
+        var interruptedOnReturn = new java.util.concurrent.atomic.AtomicBoolean();
+        var returned = new java.util.concurrent.CountDownLatch(1);
         try {
-            var running = executor.submit((java.util.concurrent.Callable<Integer>) command::doCall);
+            var running = executor.submit((java.util.concurrent.Callable<Integer>) () -> {
+                try {
+                    return command.doCall();
+                } finally {
+                    interruptedOnReturn.set(Thread.currentThread().isInterrupted());
+                    returned.countDown();
+                }
+            });
             long probeDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
             while (!Files.isRegularFile(probePid) && System.nanoTime() < probeDeadline) {
                 Thread.onSpinWait();
@@ -1540,12 +1559,16 @@ class InitCommandTest {
                     "the version probe outlived the cancelled request");
 
             // Wait for the worker to actually return before judging what it launched. Checking straight after
-            // the probe dies would pass whether or not the cancellation was honoured.
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS),
+            // the probe dies would pass whether or not the cancellation was honoured. The latch, not
+            // shutdownNow, is what waits here: interrupting the thread again would forge the flag below.
+            assertTrue(returned.await(60, java.util.concurrent.TimeUnit.SECONDS),
                     "the cancelled init worker never returned");
             assertFalse(Files.exists(invocation),
                     () -> "a cancelled init must not start a test build: " + invocation);
+            assertTrue(interruptedOnReturn.get(),
+                    "the worker returned with its interrupt cleared, so the caller cannot tell it was cancelled");
+            var results = baselineResults(workspace);
+            assertEquals("not_run", results.get("status").asText(), results::toString);
         } finally {
             executor.shutdownNow();
         }

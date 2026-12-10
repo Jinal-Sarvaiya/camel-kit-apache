@@ -1403,12 +1403,19 @@ public class InitService {
     }
 
     private java.util.Optional<String> runGit(Path projectRoot, String... args) {
+        if (Thread.currentThread().isInterrupted()) {
+            // Cancelled. Starting Git here would wait on a thread that is already interrupted: waitFor throws
+            // at once and the interrupt goes with it, so the caller would carry on believing it was never
+            // cancelled, and the child would be left behind. The unknown-revision fallback is the answer.
+            return java.util.Optional.empty();
+        }
         Path output = null;
+        Process process = null;
         try {
             output = Files.createTempFile("camel-kit-git-", ".out");
             List<String> command = new ArrayList<>(List.of("git", "-C", projectRoot.toString()));
             command.addAll(List.of(args));
-            Process process = new ProcessBuilder(command)
+            process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(output.toFile())
                     .start();
@@ -1419,6 +1426,14 @@ public class InitService {
             return process.exitValue() == 0
                     ? java.util.Optional.of(Files.readString(output))
                     : java.util.Optional.empty();
+        } catch (InterruptedException e) {
+            // Cancelled while Git was already running: waitFor cleared the flag on its way out, so put it back
+            // and take the child with it rather than leaving it running behind the request that is ending.
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            Thread.currentThread().interrupt();
+            return java.util.Optional.empty();
         } catch (Exception e) {
             return java.util.Optional.empty();
         } finally {

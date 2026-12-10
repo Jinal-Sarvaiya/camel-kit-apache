@@ -706,6 +706,124 @@ class PomParserTest {
         }
     }
 
+    @Test
+    void aParentInASiblingDirectoryDeclaresTheReactorItsChildBelongsTo(@TempDir Path root) throws Exception {
+        // build-parent/, billing/ and bom/ sit side by side. No enclosing directory aggregates anything: the POM
+        // that declares the reactor is the parent billing names by relative path, and Maven builds both projects.
+        for (String scope : java.util.List.of("test", "compile")) {
+            Path workspace = writeSiblingParentReactor(root.resolve("declared-" + scope), scope, true);
+            assertEquals(scope, scopedSiblingEdgeScope(workspace), "declared by the parent");
+        }
+
+        // Control: the same parent, no longer listing billing. It is then only an inherited POM, and the BOM
+        // module beside it is not a sibling of anything the selected project belongs to.
+        Path stranger = writeSiblingParentReactor(root.resolve("not-declared"), "test", false);
+        assertEquals("compile", scopedSiblingEdgeScope(stranger), "a parent that aggregates nothing here");
+    }
+
+    /**
+     * A checkout whose projects sit side by side: {@code build-parent} declares the reactor by relative module paths,
+     * {@code bom} manages the sibling dependency, and {@code billing} inherits the parent and imports it.
+     */
+    private static Path writeSiblingParentReactor(Path workspace, String bomScope, boolean parentDeclaresBilling)
+            throws Exception {
+        Files.createDirectories(workspace);
+        // The workspace root aggregates nothing; only the parent beside the modules does.
+        Files.writeString(workspace.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                  <artifactId>checkout</artifactId><version>1</version><packaging>pom</packaging>
+                </project>
+                """);
+        Files.writeString(Files.createDirectories(workspace.resolve("build-parent")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                  <artifactId>platform</artifactId><version>1</version><packaging>pom</packaging>
+                  <modules>BILLING_PLACEHOLDER<module>../bom</module></modules>
+                </project>
+                """.replace("BILLING_PLACEHOLDER", parentDeclaresBilling ? "<module>../billing</module>" : ""));
+        Files.writeString(Files.createDirectories(workspace.resolve("bom")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../build-parent/pom.xml</relativePath></parent>
+                  <artifactId>scope-rules</artifactId><packaging>pom</packaging>
+                  <dependencyManagement><dependencies><dependency><groupId>example</groupId>
+                    <artifactId>orders</artifactId><version>1</version><scope>SCOPE_PLACEHOLDER</scope>
+                  </dependency></dependencies></dependencyManagement>
+                </project>
+                """.replace("SCOPE_PLACEHOLDER", bomScope));
+        Files.writeString(Files.createDirectories(workspace.resolve("billing")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../build-parent/pom.xml</relativePath></parent>
+                  <artifactId>billing</artifactId>
+                  <dependencyManagement><dependencies><dependency><groupId>example</groupId>
+                    <artifactId>scope-rules</artifactId><version>1</version>
+                    <type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>
+                  <dependencies><dependency><groupId>example</groupId>
+                    <artifactId>orders</artifactId></dependency></dependencies>
+                </project>
+                """);
+        return workspace;
+    }
+
+    @Test
+    void aModulePathResolvesAPropertyAParentDeclaresInADefaultProfile(@TempDir Path root) throws Exception {
+        // The aggregator writes <module>${app.dir}</module> and the value is declared by its own parent, in a
+        // profile marked activeByDefault. Maven applies it to the aggregator before it reads the module list.
+        for (boolean inProfile : java.util.List.of(true, false)) {
+            Path workspace = writeInheritedPropertyReactor(root.resolve("profile-" + inProfile), inProfile);
+            assertEquals("test", scopedSiblingEdgeScope(workspace),
+                    inProfile ? "declared in the parent's default profile" : "declared in the parent's properties");
+        }
+    }
+
+    /**
+     * A reactor whose root names its application module through {@code ${app.dir}}, a property its own parent declares
+     * — in an {@code activeByDefault} profile, or in its ordinary properties.
+     */
+    private static Path writeInheritedPropertyReactor(Path workspace, boolean inProfile) throws Exception {
+        Files.createDirectories(workspace);
+        Files.writeString(workspace.resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>settings</artifactId><version>1</version>
+                    <relativePath>build-settings/pom.xml</relativePath></parent>
+                  <artifactId>platform</artifactId><packaging>pom</packaging>
+                  <modules><module>${app.dir}</module><module>bom</module></modules>
+                </project>
+                """);
+        Files.writeString(Files.createDirectories(workspace.resolve("build-settings")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion><groupId>example</groupId>
+                  <artifactId>settings</artifactId><version>1</version><packaging>pom</packaging>
+                  DECLARATION_PLACEHOLDER
+                </project>
+                """.replace("DECLARATION_PLACEHOLDER", inProfile
+                ? "<profiles><profile><id>layout</id>"
+                  + "<activation><activeByDefault>true</activeByDefault></activation>"
+                  + "<properties><app.dir>billing</app.dir></properties></profile></profiles>"
+                : "<properties><app.dir>billing</app.dir></properties>"));
+        Files.writeString(Files.createDirectories(workspace.resolve("bom")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent>
+                  <artifactId>scope-rules</artifactId><packaging>pom</packaging>
+                  <dependencyManagement><dependencies><dependency><groupId>example</groupId>
+                    <artifactId>orders</artifactId><version>1</version><scope>test</scope>
+                  </dependency></dependencies></dependencyManagement>
+                </project>
+                """);
+        Files.writeString(Files.createDirectories(workspace.resolve("billing")).resolve("pom.xml"), """
+                <project><modelVersion>4.0.0</modelVersion>
+                  <parent><groupId>example</groupId><artifactId>platform</artifactId><version>1</version>
+                    <relativePath>../pom.xml</relativePath></parent><artifactId>billing</artifactId>
+                  <dependencyManagement><dependencies><dependency><groupId>example</groupId>
+                    <artifactId>scope-rules</artifactId><version>1</version>
+                    <type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>
+                  <dependencies><dependency><groupId>example</groupId>
+                    <artifactId>orders</artifactId></dependency></dependencies>
+                </project>
+                """);
+        return workspace;
+    }
+
     /** The scope billing records for orders when billing alone is scanned, resolved against the whole reactor. */
     private static String scopedSiblingEdgeScope(Path reactor) {
         ProjectGraph discovered = new ProjectGraph();

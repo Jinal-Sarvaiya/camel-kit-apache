@@ -59,6 +59,7 @@ import org.apache.camel.kit.util.TemplateUtils;
 import org.apache.camel.kit.workflow.MigrationParsers;
 import org.apache.camel.kit.workflow.SkillCatalog;
 
+import org.apache.maven.model.Model;
 import org.apache.maven.model.io.xpp3.MavenXpp3Reader;
 
 /**
@@ -1583,15 +1584,72 @@ public class InitService {
         return false;
     }
 
-    /** The modules a POM aggregates, or nothing when it cannot be read; an unreadable POM selects no project. */
+    /**
+     * The modules a POM aggregates, or nothing when it cannot be read; an unreadable POM selects no project. A
+     * declaration written as a property reference is interpolated the way the declaring POM resolves it, so a property
+     * naming some other module does not make every project look like a possible reactor member. One that is still
+     * unresolved afterwards is returned as written, and only that case is left for Maven to settle.
+     */
     private static List<String> aggregatedModules(Path pom) {
-        try (var reader = Files.newBufferedReader(pom, StandardCharsets.UTF_8)) {
-            var model = new MavenXpp3Reader().read(reader);
-            List<String> modules = new ArrayList<>(model.getModules());
-            model.getProfiles().forEach(profile -> modules.addAll(profile.getModules()));
-            return modules;
-        } catch (Exception e) {
+        Model model = readPom(pom);
+        if (model == null) {
             return List.of();
+        }
+        List<String> modules = new ArrayList<>(model.getModules());
+        model.getProfiles().forEach(profile -> modules.addAll(profile.getModules()));
+        Properties properties = declaredProperties(pom);
+        return modules.stream()
+                .map(module -> module == null ? null : MavenProperties.interpolate(module, properties::getProperty))
+                .toList();
+    }
+
+    /**
+     * The properties the declaring POM resolves its own module paths with: its own, those of a profile marked
+     * {@code activeByDefault}, and the same from every local parent it declares, nearest declaration winning.
+     */
+    private static Properties declaredProperties(Path pom) {
+        Properties properties = new Properties();
+        Path file = pom;
+        var visited = new HashSet<Path>();
+        while (file != null && visited.size() < MAX_REACTOR_POMS && visited.add(file)) {
+            Model model = readPom(file);
+            if (model == null) {
+                return properties;
+            }
+            for (var profile : model.getProfiles()) {
+                if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
+                    profile.getProperties().forEach(properties::putIfAbsent);
+                }
+            }
+            model.getProperties().forEach(properties::putIfAbsent);
+            file = declaredParentPom(file, model.getParent());
+        }
+        return properties;
+    }
+
+    /** The POM a parent declaration points at, defaulting to {@code ../pom.xml} as the Maven model does. */
+    private static Path declaredParentPom(Path pom, org.apache.maven.model.Parent parent) {
+        if (parent == null) {
+            return null;
+        }
+        String relative = parent.getRelativePath();
+        if (relative == null || relative.isBlank()) {
+            return null;
+        }
+        Path declared = Path.of(relative);
+        if (declared.isAbsolute()) {
+            return null;
+        }
+        Path candidate = pom.resolveSibling(declared).normalize();
+        return Files.isDirectory(candidate) ? candidate.resolve("pom.xml") : candidate;
+    }
+
+    /** One POM read as Maven's model, or null when it is missing or cannot be parsed. */
+    private static Model readPom(Path pom) {
+        try (var reader = Files.newBufferedReader(pom, StandardCharsets.UTF_8)) {
+            return new MavenXpp3Reader().read(reader);
+        } catch (Exception e) {
+            return null;
         }
     }
 

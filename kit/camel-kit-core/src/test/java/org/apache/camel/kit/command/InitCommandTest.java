@@ -1105,6 +1105,33 @@ class InitCommandTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aKnownNonMemberKeepsItsOwnPomWhenAnotherModuleIsAProperty(@TempDir Path tempDir) throws Exception {
+        // The outer POM names an unrelated module through a property, and lists one that is not checked out.
+        // Resolving the property shows the selected application is in no reactor here, so it is built directly:
+        // -pl would send Maven into the missing module and stop it before it ever reached the selector.
+        Path workspace = writeApplicationBesideReactor(tempDir.resolve("partial"));
+        Path pom = workspace.resolve("pom.xml");
+        Files.writeString(pom, Files.readString(pom)
+                .replace("<module>orders</module>", "<module>${library.dir}</module><module>archive</module>")
+                .replace("<dependencyManagement>",
+                        "<properties><library.dir>orders</library.dir></properties><dependencyManagement>"));
+        Path invocation = workspace.resolve("mvnw-invocation.txt");
+        writeRecordingWrapper(workspace, invocation, workspace.resolve("reporting/target/surefire-reports"), true);
+
+        CapturingPrinter printer = new CapturingPrinter();
+        InitCommand command = initCommand(workspace, printer);
+        command.recordBaseline = true;
+        assertEquals(0, command.doCall(), printer.output());
+
+        assertEquals(List.of("-f reporting/pom.xml test -B -q"), Files.readAllLines(invocation),
+                "a known non-member is built from its own POM, once");
+        var results = baselineResults(workspace);
+        assertEquals("passed", results.get("status").asText(), results::toString);
+        assertTrue(results.path("tests").has("reporting:example.BillingTest#billingBaseline"), results::toString);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
     void baselineUsesTheReactorWhenTheModuleProfileIsActive(@TempDir Path tempDir) throws Exception {
         for (boolean active : List.of(true, false)) {
             Path workspace = writeApplicationBesideReactor(tempDir.resolve("profile-" + active));

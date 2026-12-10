@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -1553,11 +1554,78 @@ public class InitService {
         return List.of("./mvnw", "-f", module + "/pom.xml", "test", "-B", "-q");
     }
 
-    /** Let the wrapper resolve membership when a module declaration depends on Maven properties. */
+    /**
+     * Let the wrapper resolve membership when a module declaration depends on Maven properties. The build the wrapper
+     * runs may define those properties for itself in {@code .mvn/maven.config}, and how that file is read depends on
+     * the wrapper's own Maven version. When the wrapper does not say which version it is, no reading is guessed: a
+     * module that either reading makes a member is treated as one, and Maven settles it — it rejects a {@code -pl} for
+     * a project outside the reactor, and {@link #rejectedProjectSelection} falls back to the module's own POM. Guessing
+     * wrong in the other direction would silently lose the sibling the test needs.
+     */
     private static boolean mayBeReactorMember(Path wrapperDir, Path modulePath) {
-        // The build the wrapper runs may define properties for itself in .mvn/maven.config. Those are what the
-        // wrapper would resolve a module path with, so they decide membership here too.
-        Properties overrides = configuredProperties(wrapperDir);
+        List<MavenConfigSyntax> candidates = configSyntaxCandidates(wrapperDir);
+        boolean member = aggregatesModule(wrapperDir, modulePath, configuredProperties(wrapperDir, candidates.get(0)));
+        for (MavenConfigSyntax syntax : candidates.subList(1, candidates.size())) {
+            if (aggregatesModule(wrapperDir, modulePath, configuredProperties(wrapperDir, syntax)) != member) {
+                // The readings disagree, and either answer is wrong for somebody: selecting a module the reactor
+                // does not have costs a standalone application its baseline when an unrelated module is missing,
+                // because Maven stops there before it can report an unknown selector and the standalone retry
+                // never runs. Ask the wrapper what it is — that succeeds even in a partial checkout.
+                return aggregatesModule(wrapperDir, modulePath,
+                        configuredProperties(wrapperDir, syntaxReportedByWrapper(wrapperDir)
+                                // A wrapper that cannot even state its version is unlikely to build anything, so
+                                // prefer the reading that invents no override.
+                                .orElse(MavenConfigSyntax.ARGUMENT_PER_LINE_WITH_COMMENTS)));
+            }
+        }
+        return member;
+    }
+
+    /** The version the wrapper reports, which is the only authority when its distribution name does not say. */
+    private static final java.util.regex.Pattern REPORTED_MAVEN_VERSION
+            = java.util.regex.Pattern.compile("Apache Maven (\\d+)\\.(\\d+)(?:\\.(\\d+))?");
+
+    /** A wrapper that has to download its distribution first still has to answer within this budget. */
+    private static final long WRAPPER_VERSION_TIMEOUT_SECONDS = 300;
+
+    /** Asks the wrapper for its own version. Read-only: {@code --version} builds nothing and reads no reactor. */
+    private static Optional<MavenConfigSyntax> syntaxReportedByWrapper(Path wrapperDir) {
+        Path wrapper = wrapperDir.resolve("mvnw");
+        Path output = null;
+        try {
+            if (!Files.isRegularFile(wrapper)) {
+                return Optional.empty();
+            }
+            output = Files.createTempFile("camel-kit-mvn-version-", ".out");
+            Process process = new ProcessBuilder(List.of("./mvnw", "--version"))
+                    .directory(wrapperDir.toFile())
+                    .redirectErrorStream(true)
+                    .redirectOutput(output.toFile())
+                    .start();
+            if (!process.waitFor(WRAPPER_VERSION_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return Optional.empty();
+            }
+            if (process.exitValue() != 0) {
+                return Optional.empty();
+            }
+            var reported = REPORTED_MAVEN_VERSION.matcher(Files.readString(output, StandardCharsets.UTF_8));
+            return reported.find() ? Optional.of(syntaxOf(versionOf(reported))) : Optional.empty();
+        } catch (Exception e) {
+            return Optional.empty();
+        } finally {
+            if (output != null) {
+                try {
+                    Files.deleteIfExists(output);
+                } catch (IOException ignored) {
+                    // temp file cleanup only
+                }
+            }
+        }
+    }
+
+    /** Whether the reactor the wrapper builds, read with these overrides, reaches the module. */
+    private static boolean aggregatesModule(Path wrapperDir, Path modulePath, Properties overrides) {
         var pending = new ArrayDeque<Path>();
         var visited = new HashSet<Path>();
         pending.add(wrapperDir.resolve("pom.xml"));
@@ -1638,35 +1706,171 @@ public class InitService {
     private static final long MAX_MAVEN_CONFIG_BYTES = 64 * 1024;
 
     /**
+     * How a wrapper's Maven reads {@code .mvn/maven.config}. Two boundaries, not one: 3.9.0 gave each line its own
+     * argument, and 3.9.3 then made a line beginning with {@code #} a comment. Between them a {@code #} line is an
+     * ordinary argument, which a preceding {@code --define} consumes as its definition.
+     */
+    private enum MavenConfigSyntax {
+        WHITESPACE_SEPARATED,
+        ARGUMENT_PER_LINE,
+        ARGUMENT_PER_LINE_WITH_COMMENTS
+    }
+
+    /**
      * The {@code -Dkey=value} definitions a project supplies to its own build in {@code .mvn/maven.config}. Maven reads
      * that file for every invocation of the wrapper, so a module path the project overrides there is the one the
      * wrapper would build — and the one membership has to be judged by. A file that is missing, oversized or unreadable
      * simply contributes nothing.
+     * <p>
+     * The file is read the way the project's own wrapper reads it, because the override that decides membership is the
+     * one that build would see. From 3.9.0 each line is one argument, taken verbatim: an empty line is nothing, a value
+     * keeps any spaces inside it so a directory named {@code reporting team} survives, and {@code -D} or
+     * {@code --define} may stand alone with its definition on the line below. From 3.9.3 a line beginning with
+     * {@code #} is a comment. Before 3.9.0 the whole file is split on whitespace, so the example inside a "comment"
+     * really is an override and a value really does stop at its first space.
      */
-    private static Properties configuredProperties(Path wrapperDir) {
+    private static Properties configuredProperties(Path wrapperDir, MavenConfigSyntax syntax) {
         Properties properties = new Properties();
         Path config = wrapperDir.resolve(".mvn/maven.config");
         try {
             if (!Files.isRegularFile(config) || Files.size(config) > MAX_MAVEN_CONFIG_BYTES) {
                 return properties;
             }
-            for (String argument : Files.readString(config, StandardCharsets.UTF_8).split("\\s+")) {
-                String definition = argument.startsWith("-D")
-                        ? argument.substring(2)
-                        : argument.startsWith("--define=") ? argument.substring("--define=".length()) : null;
-                if (definition == null) {
+            List<String> arguments = new ArrayList<>();
+            // Maven reads the file with a line reader, so only a carriage return or newline ends an entry. Splitting
+            // on every Unicode line break would cut a comment in half at a U+2028 and apply the rest of it.
+            for (String line : Files.readAllLines(config, StandardCharsets.UTF_8)) {
+                if (syntax == MavenConfigSyntax.WHITESPACE_SEPARATED) {
+                    Collections.addAll(arguments, line.split("\\s+"));
+                } else if (syntax == MavenConfigSyntax.ARGUMENT_PER_LINE || !line.startsWith("#")) {
+                    // Maven does not trim an entry: an indented one is rejected rather than honoured, so a line
+                    // that does not itself begin with the option is not a definition this build would see.
+                    arguments.add(line);
+                }
+            }
+            boolean awaitingDefinition = false;
+            for (String entry : arguments) {
+                // Maven removes a pair of double quotes wrapping a whole argument before it decides what the
+                // argument is, so "-Dapp.dir=reporting team" is the same option as -Dapp.dir=reporting team.
+                String argument = unquoted(entry);
+                if (argument.isEmpty()) {
                     continue;
                 }
-                int equals = definition.indexOf('=');
-                // A bare -Dflag is defined as "true", the same value Maven gives it.
-                properties.setProperty(
-                        equals < 0 ? definition : definition.substring(0, equals),
-                        equals < 0 ? "true" : definition.substring(equals + 1));
+                if (awaitingDefinition) {
+                    awaitingDefinition = false;
+                    if (argument.startsWith("-")) {
+                        // Maven will not take another option as a definition: it stops with "Missing argument for
+                        // option: D" and runs nothing, so this file supplies no override at all.
+                        return new Properties();
+                    }
+                    define(properties, argument);
+                } else if (argument.equals("-D") || argument.equals("--define")) {
+                    awaitingDefinition = true;
+                } else if (argument.startsWith("-D")) {
+                    define(properties, argument.substring(2));
+                } else if (argument.startsWith("--define=")) {
+                    define(properties, argument.substring("--define=".length()));
+                }
             }
         } catch (Exception e) {
             return new Properties();
         }
         return properties;
+    }
+
+    /**
+     * Maven gave each line of {@code maven.config} its own argument from 3.9.0, and made {@code #} a comment in 3.9.3.
+     */
+    private static final int[] ARGUMENT_PER_LINE_SINCE = {3, 9, 0};
+    private static final int[] COMMENTS_SINCE = {3, 9, 3};
+
+    /**
+     * The version of a wrapper distribution archive such as {@code apache-maven-3.10.2-bin.zip}. Only the archive name
+     * is matched, and only when it is the name Apache publishes: a mirror is free to call the file anything, and a
+     * directory in the URL may carry a version of its own that is not the one being downloaded.
+     */
+    private static final java.util.regex.Pattern WRAPPER_DISTRIBUTION_VERSION
+            = java.util.regex.Pattern
+                    .compile("^apache-maven-(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:-\\w+)?-bin\\.(?:zip|tar\\.gz)$");
+
+    /**
+     * The readings of {@code maven.config} that the wrapper might use. A declared Apache distribution names its version
+     * and so gives exactly one. Anything else — a mirror that renamed the archive, a wrapper that declares no
+     * distribution at all — gives every reading that could change the answer, because guessing one would either invent
+     * an override the build never sees or drop one it does.
+     */
+    private static List<MavenConfigSyntax> configSyntaxCandidates(Path wrapperDir) {
+        Path declaration = wrapperDir.resolve(".mvn/wrapper/maven-wrapper.properties");
+        try {
+            if (!Files.isRegularFile(declaration) || Files.size(declaration) > MAX_MAVEN_CONFIG_BYTES) {
+                return List.of(MavenConfigSyntax.values());
+            }
+            Properties wrapper = new Properties();
+            try (var declared = Files.newBufferedReader(declaration, StandardCharsets.UTF_8)) {
+                wrapper.load(declared);
+            }
+            String url = wrapper.getProperty("distributionUrl", "");
+            String archive = url.substring(url.lastIndexOf('/') + 1);
+            var version = WRAPPER_DISTRIBUTION_VERSION.matcher(archive);
+            if (!version.matches()) {
+                return List.of(MavenConfigSyntax.values());
+            }
+            return List.of(syntaxOf(versionOf(version)));
+        } catch (Exception e) {
+            return List.of(MavenConfigSyntax.values());
+        }
+    }
+
+    /** The reading a Maven of this version uses. */
+    private static MavenConfigSyntax syntaxOf(int[] version) {
+        if (isBefore(version, ARGUMENT_PER_LINE_SINCE)) {
+            return MavenConfigSyntax.WHITESPACE_SEPARATED;
+        }
+        return isBefore(version, COMMENTS_SINCE)
+                ? MavenConfigSyntax.ARGUMENT_PER_LINE
+                : MavenConfigSyntax.ARGUMENT_PER_LINE_WITH_COMMENTS;
+    }
+
+    /** The three parts a version matcher captured, with an absent patch read as zero. */
+    private static int[] versionOf(java.util.regex.Matcher version) {
+        return new int[]{
+                Integer.parseInt(version.group(1)),
+                Integer.parseInt(version.group(2)),
+                version.group(3) == null ? 0 : Integer.parseInt(version.group(3))
+        };
+    }
+
+    /** Whether a three-part version precedes another. */
+    private static boolean isBefore(int[] version, int[] boundary) {
+        for (int part = 0; part < boundary.length; part++) {
+            if (version[part] != boundary[part]) {
+                return version[part] < boundary[part];
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A value with the pair of double quotes that wraps the whole of it removed, as Maven's command line removes it.
+     */
+    private static String unquoted(String value) {
+        return value.length() > 1 && value.startsWith("\"") && value.endsWith("\"")
+                ? value.substring(1, value.length() - 1)
+                : value;
+    }
+
+    /**
+     * Records one definition the way Maven's command line records it: outer double quotes a project wrote around it are
+     * not part of it, the name is trimmed, the value is kept exactly — so {@code reporting team} keeps its space — and
+     * a name given no value is {@code true}.
+     */
+    private static void define(Properties properties, String definition) {
+        String declared = unquoted(definition);
+        int equals = declared.indexOf('=');
+        String name = (equals < 0 ? declared : declared.substring(0, equals)).trim();
+        if (!name.isEmpty()) {
+            properties.setProperty(name, equals < 0 ? "true" : declared.substring(equals + 1));
+        }
     }
 
     /** The POM a parent declaration points at, defaulting to {@code ../pom.xml} as the Maven model does. */

@@ -2005,12 +2005,15 @@ class InitServiceTest {
         // away on its way out, and the child outlives the request that started it unless it is destroyed too.
         Path pid = tempDir.resolve("git-pid");
         var starts = new java.util.concurrent.atomic.AtomicInteger();
+        // The script finds the pid file beside itself rather than being handed the path: a temporary
+        // directory is free to hold an apostrophe, which would end the quoting if it were pasted in here.
         // exec keeps the pid the shell published, so the handle below is the process actually sleeping.
         InitService service = serviceUsing(controlledGit(tempDir.resolve("slow-git"), """
-                echo $$ > 'PIDFILE.tmp'
-                mv 'PIDFILE.tmp' 'PIDFILE'
+                pidfile="${0%/*}/git-pid"
+                echo $$ > "$pidfile.tmp"
+                mv "$pidfile.tmp" "$pidfile"
                 exec sleep 120
-                """.replace("PIDFILE", pid.toString())), starts);
+                """), starts);
 
         var answer = new java.util.concurrent.atomic.AtomicReference<java.util.Optional<String>>();
         var interruptedOnReturn = new java.util.concurrent.atomic.AtomicBoolean();
@@ -2019,26 +2022,29 @@ class InitServiceTest {
             interruptedOnReturn.set(Thread.currentThread().isInterrupted());
         });
         worker.start();
+        ProcessHandle child = null;
         try {
             assertTrue(awaitFile(pid), () -> "Git never started: " + pid);
-            long child = Long.parseLong(Files.readString(pid).trim());
+            child = ProcessHandle.of(Long.parseLong(Files.readString(pid).trim())).orElse(null);
             worker.interrupt();
             worker.join(java.util.concurrent.TimeUnit.SECONDS.toMillis(60));
 
             assertFalse(worker.isAlive(), "the cancelled lookup never returned");
             long exitDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
-            while (ProcessHandle.of(child).map(ProcessHandle::isAlive).orElse(false)
-                    && System.nanoTime() < exitDeadline) {
+            while (child != null && child.isAlive() && System.nanoTime() < exitDeadline) {
                 Thread.onSpinWait();
             }
-            assertFalse(ProcessHandle.of(child).map(ProcessHandle::isAlive).orElse(false),
-                    "the Git lookup outlived the cancelled request");
+            assertFalse(child != null && child.isAlive(), "the Git lookup outlived the cancelled request");
             assertTrue(answer.get().isEmpty(), "a cancelled lookup has no revision to report");
             assertTrue(interruptedOnReturn.get(),
                     "the wait threw the interrupt away and nothing put it back");
             assertEquals(1, starts.get(), "the lookup under test is the one that was cancelled");
         } finally {
             worker.interrupt();
+            if (child != null && child.isAlive()) {
+                // A failing assertion must not leave the stand-in sleeping for two minutes behind the test.
+                child.destroyForcibly();
+            }
         }
     }
 

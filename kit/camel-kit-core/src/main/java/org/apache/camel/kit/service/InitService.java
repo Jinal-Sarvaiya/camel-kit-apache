@@ -1402,7 +1402,18 @@ public class InitService {
                 .map(out -> !out.isBlank()).orElse(true);
     }
 
-    private java.util.Optional<String> runGit(Path projectRoot, String... args) {
+    /**
+     * The command that reads Git metadata. Package-private and overridable only so a test can stand a controlled Git in
+     * its place and watch whether it is started at all; nothing outside this package can see it, and production always
+     * answers plain {@code git}.
+     */
+    List<String> gitCommand(Path projectRoot, String... args) {
+        List<String> command = new ArrayList<>(List.of("git", "-C", projectRoot.toString()));
+        command.addAll(List.of(args));
+        return command;
+    }
+
+    java.util.Optional<String> runGit(Path projectRoot, String... args) {
         if (Thread.currentThread().isInterrupted()) {
             // Cancelled. Starting Git here would wait on a thread that is already interrupted: waitFor throws
             // at once and the interrupt goes with it, so the caller would carry on believing it was never
@@ -1413,9 +1424,7 @@ public class InitService {
         Process process = null;
         try {
             output = Files.createTempFile("camel-kit-git-", ".out");
-            List<String> command = new ArrayList<>(List.of("git", "-C", projectRoot.toString()));
-            command.addAll(List.of(args));
-            process = new ProcessBuilder(command)
+            process = new ProcessBuilder(gitCommand(projectRoot, args))
                     .redirectErrorStream(true)
                     .redirectOutput(output.toFile())
                     .start();
